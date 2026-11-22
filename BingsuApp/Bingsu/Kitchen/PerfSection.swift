@@ -17,6 +17,11 @@ struct PerfRecordView: View {
                 if let rs = record?.restarts, !rs.isEmpty { PerfRestartRow(restarts: rs) }
                 if let sessions = record?.sessions, let last = sessions.last {
                     PerfSessionRow(session: last)
+                    // 발열 기록 (빌드 53): 최근 실행에서 열 상태가 보통(fair) 이상이었던 시간
+                    if let warm = last.warmSeconds {
+                        LabeledContent("뜨거웠던 시간 \(Int((Double(warm) / 60).rounded()))분",
+                                       value: (last.heatSteps ?? 0) > 0 ? "자동으로 \(last.heatSteps!)번 낮춤" : "")
+                    }
                     if sessions.count > 1 { PerfTrend(sessions: sessions).listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)) }
                 } else {
                     Text("아직 기록이 없어요").foregroundStyle(.secondary)
@@ -135,5 +140,39 @@ struct PerfSettingsSection<Extra: View>: View {
         } footer: {
             Text("성능 기록은 화면 표시와 상관없이 게임마다 남아요. 기기 모델·iOS 버전·수치만 기록해요.")
         }
+    }
+}
+
+/// 이 게임 설정 › 문제 알리기 › 게임이 쓰려던 기능 (호환 보고서, 명세 IMPLEMENTATION-web3.md §4.1·§7)
+struct CompatListView: View {
+    let dish: Dish
+    @ObservedObject private var log = PerfLogStore.shared
+    @State private var copied = false
+
+    private var items: [CompatReport.Item] { (log.record(for: dish.id)?.compat ?? []).sorted { $0.last > $1.last } }
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(items) { i in
+                    HStack {
+                        Text(i.key).font(.callout.monospaced()).textSelection(.enabled)
+                        Spacer()
+                        Text("\(i.count)번").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+            } footer: {
+                Text("빙수가 아직 흉내 내지 못하는 기능이에요. 게임이 멈추면 이 목록을 Q&A 에 붙여 주세요.")
+            }
+            Section {
+                Button(copied ? "복사했어요" : "복사") {
+                    UIPasteboard.general.string = CompatReport.text(title: dish.title, items: items)
+                    copied = true
+                }
+            }
+        }
+        .navigationTitle("게임이 쓰려던 기능")
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(Palette.accent)
     }
 }

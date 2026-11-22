@@ -117,6 +117,7 @@ extension ReceiptSlip {
         }
         slip.sections.append(errorSection(dish))
         slip.sections.append(perfSection(dish))
+        if let p = postureSection(dish) { slip.sections.append(p) }
         if let live, !live.input.isEmpty { slip.sections.append(Section(title: "입력", lines: live.input)) }
         return slip
     }
@@ -350,6 +351,23 @@ extension ReceiptSlip {
                 s.raw.append("- \(stamp(x.at)) \(kind) · 연 지 \(Int(x.afterSeconds))초 · 앱 메모리 \(Int(x.memoryMB)) MB · 발열 \(thermalText(x.thermal))\(x.background ? " · 백그라운드" : "")")
             }
         }
+        return s
+    }
+
+    // MARK: iPhone Duo 자세 (빌드 53)
+
+    /// 자세가 바뀐 기록과 마지막 판의 자세별 시간. Duo 가 아니면(기록 없음) 빼고 보인다
+    static func postureSection(_ dish: Dish) -> Section? {
+        let notes = ReceiptDesk.shared.postures(for: dish.id)
+        let tally = PerfLogStore.shared.record(for: dish.id)?.sessions.last?.postureSeconds
+        guard !notes.isEmpty || tally?.isEmpty == false else { return nil }
+        var s = Section(title: "iPhone Duo 자세")
+        if let tally, !tally.isEmpty {
+            let parts = HingePosture.allCases.compactMap { p in tally[p.rawValue].map { "\(p.label) \(Int($0))초" } }
+            s.lines.append(Line(key: "마지막 판", value: parts.joined(separator: " · ")))
+        }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "MM-dd HH:mm:ss"
+        for n in notes.suffix(20) { s.raw.append("- \(f.string(from: n.at)) \(n.line)") }
         return s
     }
 

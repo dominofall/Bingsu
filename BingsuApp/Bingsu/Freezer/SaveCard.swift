@@ -116,6 +116,17 @@ enum SaveCard {
         cacheLock.lock(); cache[d.path + "/" + name] = nil; cacheLock.unlock()
     }
 
+    /// 세이브를 다른 이름으로 복사했을 때 카드도 (사진·옆 정보·그림)
+    static func copy(_ dish: Dish, from: String, to: String) {
+        guard safe(from, dish), safe(to, dish) else { return }
+        forget(dish, to)
+        let fm = FileManager.default
+        let d = dir(dish)
+        for f in (try? fm.contentsOfDirectory(atPath: d.path)) ?? [] where f == from + ".jpg" || f == from + ".json" || f.hasPrefix(from + ".c") || f.hasPrefix(from + ".p") {
+            try? fm.copyItem(at: d.appendingPathComponent(f), to: d.appendingPathComponent(to + f.dropFirst(from.count)))
+        }
+    }
+
     // MARK: 읽기
 
     private static var cache: [String: (Date, Card)] = [:]
@@ -245,7 +256,7 @@ enum SaveCard {
     /// MV·MZ 게임 화면(`BowlScripts.saveCard`, 신뢰하지 않음)이 보낸 카드. 이름·크기·그림을 확인하고 저장
     static func receiveWeb(_ d: [String: Any], _ dish: Dish) {
         guard dish.recipe == .rpgMakerMV, let name = d["name"] as? String,
-              name.range(of: #"^(file[0-9]{1,3}|bingsu-(quick|auto|state-[0-9][0-9]))\.(rpgsave|rmmzsave)$"#, options: .regularExpression) != nil,
+              name.range(of: #"^(file[0-9]{1,3}|bingsu-(quick|auto(-[0-9][0-9])?|state-[0-9][0-9]))\.(rpgsave|rmmzsave)$"#, options: .regularExpression) != nil,
               safe(name, dish) else { return }
         var info = Info()
         if let m = d["map"] as? String, !m.isEmpty { info.map = String(m.prefix(60)) }
@@ -281,7 +292,8 @@ enum SaveCard {
     static func slotLabel(_ name: String) -> String? {
         if let s = Scoop.slot(ofName: name) {
             if case .state(let n) = s { return "상태 저장 \(n)" }
-            return s == .auto ? "자동 저장" : "빠른 저장"
+            if case .auto = s { return "자동 저장" }
+            return "빠른 저장"
         }
         let base = (name as NSString).deletingPathExtension
         let lower = base.lowercased()

@@ -1,0 +1,6 @@
+{
+  "name": "bingsu-fixture-nwjs-packed",
+  "version": "0.5.3",
+  "main": "index.html",
+  "window": { "title": "빙수 시험 NW 묶음", "width": 960, "height": 640 }
+}

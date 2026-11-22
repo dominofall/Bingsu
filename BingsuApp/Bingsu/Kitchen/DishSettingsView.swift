@@ -10,6 +10,7 @@ struct DishSettingsView: View {
     let dish: Dish
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = DishPrefsStore.shared
+    @ObservedObject private var perfLog = PerfLogStore.shared
     @State private var photoItem: PhotosPickerItem?
     @State private var showEditor = false
     /// 조작 › 컨트롤러 진동 줄에 보이는 요약 (진동 화면에서 돌아오면 다시 읽는다)
@@ -30,6 +31,8 @@ struct DishSettingsView: View {
     }
 
     private var prefs: DishPrefs { store.prefs(for: dish.id) }
+    /// 게임별 보정 값 (숨길 항목, 빌드 53)
+    private var syrup: Syrup { SyrupShelf.forDish(dish) }
     /// 온라인 접속 허용을 고를 수 있는 게임 (가져온 PC 게임)
     private var allowsOnlineToggle: Bool { dish.recipe == .mkxp || dish.recipe == .electron || dish.recipe == .rpgMakerMV }
     /// 인터넷 칸에 보일 것이 있는가: 게임 파일 저장(포켓로그)·온라인 접속·웹 권한
@@ -106,13 +109,15 @@ struct DishSettingsView: View {
                         Button("기본 설정 값으로 되돌리기") { ownPad.wrappedValue = PadPrefs.global() }
                     }
                     // 터치 조작 (docs/engines/IMPLEMENTATION-touch.md §8): 새 모양 Electron 게임만
-                    if dish.isRedBean, let found = dish.electron?.inputStyle {
+                    if dish.isRedBean, let found = dish.electron?.inputStyle, !syrup.hides("inputStyle") {
                         Picker("조작 방식", selection: Binding(get: { prefs.inputStyle.flatMap(ElectronInfo.InputStyle.init(rawValue:)) },
                                                             set: { v in store.update(dish.id) { $0.inputStyle = v?.rawValue } })) {
-                            Text("자동 (\(Self.styleName(found)))").tag(ElectronInfo.InputStyle?.none)
+                            Text("자동 (\(Self.styleName(DishPrefs().effectiveInputStyle(dish) ?? found)))").tag(ElectronInfo.InputStyle?.none)
                             Text("터치").tag(ElectronInfo.InputStyle?.some(.pointer))
                             Text("가상 패드").tag(ElectronInfo.InputStyle?.some(.pad))
                         }
+                    }
+                    if dish.isRedBean, dish.electron?.inputStyle != nil, !syrup.hides("keyStrip") {
                         Toggle(isOn: Binding(get: { prefs.keyStrip ?? (prefs.effectiveInputStyle(dish) == .pointer) },
                                              set: { on in store.update(dish.id) { $0.keyStrip = on } })) {
                             Text("키보드 키 보기")
@@ -153,7 +158,7 @@ struct DishSettingsView: View {
                         }
                         if let soundFontNote { Text(soundFontNote).font(.footnote).foregroundStyle(.secondary) }
                     }
-                    if dish.recipe == .rpgMakerMV {
+                    if dish.recipe == .rpgMakerMV, !syrup.hides("pixelSharp") {
                         Toggle(isOn: Binding(get: { prefs.pixelSharp != false },
                                              set: { on in store.update(dish.id) { $0.pixelSharp = on ? nil : false } })) {
                             Text("픽셀 선명하게")
@@ -204,6 +209,10 @@ struct DishSettingsView: View {
                 if let onReceipt {
                     Section {
                         NavigationLink { PerfRecordView(dish: dish) } label: { Text("성능 기록") }
+                        // 게임이 쓰려던 기능 (호환 보고서, 빌드 53). 0개면 줄을 숨긴다
+                        if let n = perfLog.record(for: dish.id)?.compat?.count, n > 0 {
+                            NavigationLink { CompatListView(dish: dish) } label: { Text("게임이 쓰려던 기능 \(n)개") }
+                        }
                         Button(action: onReceipt) {
                             HStack { Text("진단 정보").foregroundStyle(Color.primary); Spacer(); Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
                         }

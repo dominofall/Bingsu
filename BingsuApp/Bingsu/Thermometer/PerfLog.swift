@@ -2,14 +2,34 @@ import Foundation
 import Combine
 import UIKit
 
-/// 화질 단계. 낮음은 웹뷰의 `devicePixelRatio` 를 0.75 로 덮어써 렌더 해상도를 낮춘다.
+/// 화질 단계. 웹뷰의 `devicePixelRatio` 를 덮어써 게임이 그리는 해상도를 정한다 (빌드 53, 명세 IMPLEMENTATION-web3.md §5-1):
+/// 높음 = 기기 배율 그대로, 보통 = 2배 상한, 낮음 = 1.5배 상한 (기기 배율이 더 작으면 기기 배율).
+/// 캔버스 크기를 게임이 정해 두는 게임(포켓로그 1920×1080, MV·MZ)은 이 값을 읽지 않아 효과가 없다.
 enum Quality: String, Codable, CaseIterable {
     case high, medium, low
     var label: String {
         switch self { case .high: return "높음"; case .medium: return "보통"; case .low: return "낮음" }
     }
-    /// nil 이면 기기 값 그대로
-    var renderScale: Double? { self == .low ? 0.75 : nil }
+
+    /// 이 단계의 배율 상한 (높음 = 없음)
+    var scaleCap: Double? {
+        switch self { case .high: return nil; case .medium: return 2; case .low: return 1.5 }
+    }
+
+    /// 덮어쓸 `devicePixelRatio`. nil 이면 기기 값 그대로.
+    /// `extraCap` 은 보정 파일(Syrup)의 배율 상한(화질 자동일 때만 넘긴다). `pixel` 이면 정수로 내려 도트가 고르게 커지게 한다
+    func renderScale(device: Double, extraCap: Double? = nil, pixel: Bool = false) -> Double? {
+        var v = device
+        if let c = scaleCap { v = min(v, c) }
+        if let c = extraCap { v = min(v, c) }
+        if pixel { v = max(1, v.rounded(.down)) }
+        return v < device - 0.001 ? v : nil
+    }
+
+    /// 한 단계 낮은 화질 (낮음이면 nil)
+    var lower: Quality? {
+        switch self { case .high: return .medium; case .medium: return .low; case .low: return nil }
+    }
 
     /// 첫 실행 벤치마크 등급 규칙
     static func grade(avgFps: Double, p95: Double) -> Quality {
@@ -40,6 +60,15 @@ struct PerfSession: Codable, Equatable, Identifiable {
     var samples: Int
     /// 이 실행에서 건 프레임 제한 중 가장 낮은 값 (nil = 제한 없음). 뜨거워져 자동으로 건 것도 포함
     var fpsCap: Int?
+    /// 열 상태별로 머문 플레이 시간(초) [nominal, fair, serious, critical] (빌드 53, 예전 파일엔 없음)
+    var thermalSeconds: [Int]?
+    /// 발열로 자동으로 한 단계 내린 횟수 (빌드 53, 예전 파일엔 없음)
+    var heatSteps: Int?
+
+    /// fair 이상에서 보낸 시간(초)
+    var warmSeconds: Int? { thermalSeconds.map { $0.dropFirst().reduce(0, +) } }
+    /// iPhone Duo 자세별 머문 시간(초, `HingePosture` rawValue → 초). Duo 가 아니거나 옛 파일이면 nil
+    var postureSeconds: [String: Double]?
 
     var id: Date { start }
     var chill: Thermometer.Chill {
@@ -90,6 +119,8 @@ struct PerfRecord: Codable, Equatable {
     var benchmark: PerfBenchmark?
     /// 재시작 기록 (최근 20개). 이전 버전 파일에는 없으므로 옵셔널
     var restarts: [PerfRestart]?
+    /// 게임이 쓰려던 기능 (호환 보고서, 최근 100개, 빌드 53). 이전 버전 파일에는 없으므로 옵셔널
+    var compat: [CompatReport.Item]?
 }
 
 /// 성능 기록 저장소. 화면 표시(HUD) 여부와 상관없이 항상 남긴다.
@@ -130,6 +161,23 @@ final class PerfLogStore: ObservableObject {
         list.append(x)
         if list.count > Self.maxRestarts { list.removeFirst(list.count - Self.maxRestarts) }
         r.restarts = list
+        all[id] = r
+        save(id, r)
+    }
+
+    /// 호환 보고서에 한 항목 (같은 항목이면 횟수만 올린다)
+    func noteCompat(_ key: String, id: String, title: String) {
+        var r = all[id] ?? PerfRecord(title: title)
+        var list = r.compat ?? []
+        CompatReport.add(key, to: &list)
+        r.compat = list
+        all[id] = r
+        save(id, r)
+    }
+
+    func clearCompat(_ id: String) {
+        guard var r = all[id], r.compat != nil else { return }
+        r.compat = nil
         all[id] = r
         save(id, r)
     }
@@ -210,6 +258,9 @@ final class PerfRecorder: ObservableObject {
         }
     }
     private var lowestCap: Int?
+    /// iPhone Duo 자세별 머문 시간 (PostureWatch 가 더한다)
+    private var postureSeconds: [String: Double] = [:]
+    func addPostureSeconds(_ p: HingePosture, _ s: TimeInterval) { postureSeconds[p.rawValue, default: 0] += s }
 
     private let start = Date()
     private var activeSince: Date? = Date()
@@ -218,6 +269,10 @@ final class PerfRecorder: ObservableObject {
     private var p95s: [Double] = []
     private var stutters = 0
     private var thermalMax = ProcessInfo.processInfo.thermalState.rawValue
+    /// 열 상태별 플레이 시간(초)과 자동으로 내린 횟수 (빌드 53)
+    private var thermalSecs = [Double](repeating: 0, count: 4)
+    private var lastIngest: Date?
+    private var heatSteps = 0
     private var memoryPeak = 0.0
     private var lastSaved = Date()
 
@@ -234,6 +289,7 @@ final class PerfRecorder: ObservableObject {
 
     /// 게임이 보이는지(홈으로 멈춰 둠·백그라운드면 false)
     func setActive(_ on: Bool) {
+        PostureWatch.shared.setActive(on, recorder: self)   // iPhone Duo 자세 판별 (Duo 가 아니면 아무것도 안 함)
         let now = Date()
         if on, activeSince == nil { activeSince = now }
         if !on, let s = activeSince {
@@ -244,7 +300,11 @@ final class PerfRecorder: ObservableObject {
     }
 
     func ingest(fps: Double, p95: Double, stutters st: Int, memoryMB: Double, thermal: ProcessInfo.ThermalState) {
-        guard activeSince != nil, fps > 0 else { return }
+        guard activeSince != nil, fps > 0 else { lastIngest = nil; return }
+        // 샘플 사이 시간을 그때의 열 상태에 더한다 (멈춘 동안은 샘플이 없어 빠진다, 한 번에 5초까지)
+        let now = Date()
+        if let l = lastIngest { thermalSecs[min(3, max(0, thermal.rawValue))] += min(5, max(0, now.timeIntervalSince(l))) }
+        lastIngest = now
         count += 1; fpsSum += fps; fpsMin = min(fpsMin, fps)
         p95s.append(p95)
         stutters += st
@@ -266,6 +326,9 @@ final class PerfRecorder: ObservableObject {
 
     func thermalChanged(_ t: ProcessInfo.ThermalState) { thermalMax = max(thermalMax, t.rawValue) }
 
+    /// 발열로 자동으로 한 단계 내렸다 (HeatLadder)
+    func noteHeatStep() { heatSteps += 1 }
+
     /// 지금까지를 세션 한 줄로 저장 (같은 세션이면 덮어씀)
     func save() {
         lastSaved = Date()
@@ -275,7 +338,9 @@ final class PerfRecorder: ObservableObject {
         let s = PerfSession(start: start, end: now, playSeconds: played.rounded(), avgFps: fpsSum / Double(count),
                             minFps: fpsMin, p95ms: Self.percentile(p95s, 0.95), stutters: stutters, thermalMax: thermalMax,
                             memoryPeakMB: memoryPeak.rounded(), device: PerfLogStore.deviceModel, os: PerfLogStore.osVersion,
-                            app: PerfLogStore.appVersion, quality: quality, samples: count, fpsCap: lowestCap)
+                            app: PerfLogStore.appVersion, quality: quality, samples: count, fpsCap: lowestCap,
+                            thermalSeconds: thermalSecs.map { Int($0.rounded()) }, heatSteps: heatSteps,
+                            postureSeconds: postureSeconds.isEmpty ? nil : postureSeconds.mapValues { $0.rounded() })
         PerfLogStore.shared.upsert(s, id: dishID, title: title)
         NSLog("[Bowl] perf saved \(dishID) sessions=\(PerfLogStore.shared.record(for: dishID)?.sessions.count ?? 0) play=\(Int(played))s avg=\(String(format: "%.1f", s.avgFps))fps samples=\(count)")
     }

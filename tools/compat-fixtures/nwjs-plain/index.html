@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>빙수 시험 NW</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #13324a; color: #fff; font: 22px/1.45 -apple-system, sans-serif; overflow: hidden; }
+  #box { padding: 20px 26px; }
+  #field { position: absolute; right: 30px; top: 30px; width: 300px; height: 300px; background: #0b2233; border-radius: 12px; }
+  #dot { position: absolute; width: 28px; height: 28px; border-radius: 50%; background: #ffd75e; }
+  button { font: inherit; padding: 8px 18px; margin: 6px 6px 0 0; border-radius: 10px; border: 0; }
+  .ok { color: #8f8; } .fail { color: #f88; }
+</style>
+</head>
+<body>
+<div id="box">
+  <h2 style="margin:0 0 6px">빙수 시험 NW</h2>
+  <div>점수: <b id="score">-</b> · 켠 횟수: <b id="runs">-</b></div>
+  <div style="font-size:16px;opacity:.75">방향키로 움직이기, Space 로 점수 +1, S 로 저장</div>
+  <button id="save">저장</button>
+  <button id="quit">끝내기 (닫기 전에 저장)</button>
+  <div id="log" style="font-size:18px"></div>
+</div>
+<div id="field"><div id="dot"></div></div>
+<script>
+  // 일반 NW.js 게임 흉내: 화면에서 전역 require·process·nw 를 바로 쓴다 (MV·MZ 엔진 없음)
+  const lines = [];
+  const check = (name, ok, extra) => {
+    lines.push('<div class="' + (ok ? 'ok' : 'fail') + '">' + (ok ? 'OK ' : 'FAIL ') + name + (extra ? ' · ' + extra : '') + '</div>');
+    console.warn('[fixture] ' + (ok ? 'OK ' : 'FAIL ') + name + (extra ? ' ' + extra : ''));
+    document.getElementById('log').innerHTML = lines.join('');
+  };
+  check('nw global', typeof nw === 'object' && typeof nw.Window.get === 'function');
+  check('node-webkit version', !!(process.versions && process.versions['node-webkit']) && !process.versions.electron, process.versions['node-webkit']);
+  check('global === window', typeof global !== 'undefined' && global === window);
+  check('no module in page', typeof module === 'undefined');
+  let electronThrew = false; try { require('electron'); } catch (e) { electronThrew = e.code === 'MODULE_NOT_FOUND'; }
+  check('no electron', electronThrew);
+  const fs = require('fs'), path = require('path'), gui = require('nw.gui');
+  check('nw.gui === nw', gui === nw);
+  const base = path.dirname(process.mainModule.filename);
+  const data = JSON.parse(fs.readFileSync(path.join(base, 'data', 'items.json'), 'utf8'));
+  const rel = JSON.parse(fs.readFileSync('data/items.json', 'utf8'));
+  check('fs read data', data.items.length === 4 && rel.speed === 6, data.items.join(','));
+  const win = nw.Window.get();
+  check('window size', win.width === 960 && win.height === 640, win.width + 'x' + win.height);
+  setTimeout(() => check('layout 960x640', innerWidth === 960 && innerHeight === 640, innerWidth + 'x' + innerHeight), 1500);
+
+  // 저장: nw.App.dataPath/save.json (PC 에서는 %LOCALAPPDATA%/<name>/User Data/Default)
+  const file = path.join(nw.App.dataPath, 'save.json');
+  let st = { score: 0, runs: 0, x: 136, y: 136 };
+  try { st = Object.assign(st, JSON.parse(fs.readFileSync(file, 'utf8'))); check('load save', true, 'score=' + st.score + ' runs=' + st.runs); }
+  catch (e) { check('load save', e.code === 'ENOENT', 'empty (' + e.code + ')'); }
+  st.runs++;
+  const save = (why) => {
+    fs.mkdirSync(nw.App.dataPath, { recursive: true });
+    fs.writeFileSync(file + '.tmp', JSON.stringify(st));
+    fs.renameSync(file + '.tmp', file);
+    check('save ' + why, fs.existsSync(file), 'score=' + st.score);
+  };
+  save('start');
+  // 게임 폴더 쓰기는 막혀야 한다
+  let blocked = false; try { fs.writeFileSync(path.join(base, 'hack.txt'), 'x'); } catch (e) { blocked = e.code === 'EACCES'; }
+  check('game folder read-only', blocked);
+
+  const dot = document.getElementById('dot');
+  const draw = () => { dot.style.left = st.x + 'px'; dot.style.top = st.y + 'px'; document.getElementById('score').textContent = st.score; document.getElementById('runs').textContent = st.runs; };
+  draw();
+  const held = new Set();
+  addEventListener('keydown', (e) => {
+    held.add(e.code);
+    if (e.code === 'Space' && !e.repeat) { st.score++; draw(); }
+    if (e.code === 'KeyS' && !e.repeat) save('key');
+  });
+  addEventListener('keyup', (e) => held.delete(e.code));
+  const loop = () => {
+    const v = data.speed;
+    if (held.has('ArrowLeft')) st.x -= v; if (held.has('ArrowRight')) st.x += v;
+    if (held.has('ArrowUp')) st.y -= v; if (held.has('ArrowDown')) st.y += v;
+    st.x = Math.max(0, Math.min(272, st.x)); st.y = Math.max(0, Math.min(272, st.y));
+    draw(); requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+
+  // 창 닫기: NW.js 처럼 'close' 를 듣는 게임은 저장한 뒤 스스로 close(true) 를 부른다
+  win.on('close', function () { save('close'); console.warn('[fixture] OK close handler'); this.close(true); });
+  document.getElementById('save').onclick = () => save('button');
+  document.getElementById('quit').onclick = () => win.close();
+</script>
+</body>
+</html>

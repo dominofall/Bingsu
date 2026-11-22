@@ -14,11 +14,12 @@ enum RecipeDetector {
         let rgss = RGSSProbe.probe(folder: folder)
         if rgss.version != nil && rgss.hasScripts { return .mkxp }
         // RPG Maker MV/MZ (NW.js): package.json main · www/ · 맨 위 index.html + 엔진 코어 (MVMZProbe).
-        // package.nw 는 Delivery 가 먼저 풀어 둔다. NW.js 흔적만 있고 MV/MZ 가 아니면 지원하지 않음
+        // package.nw 는 Delivery 가 먼저 풀어 둔다. MV/MZ 가 아닌 NW.js 는 아래 RedBeanProbe.nwShape 가 받는다
         if MVMZProbe.findRoot(folder) != nil { return .rpgMakerMV }
-        // 새 모양 Electron: package.json main 이 JS 메인 스크립트를 가리킨다 (RedBeanProbe). 시작 화면을 못 찾는 것은 Delivery 가 알린다
+        // 새 모양 Electron: package.json main 이 JS 메인 스크립트를 가리킨다 (RedBeanProbe). 시작 화면을 못 찾는 것은 Delivery 가 알린다.
+        // 일반 NW.js(main 이 .html 이거나 NW.js 창 설정이 있음, 빌드 53)도 여기서 같은 실행기(팥빙수 + NW.js 흉내)로 받는다
         if RedBeanProbe.looksLikeApp(folder) { return .electron }
-        if has("package.nw") || has("nw.pak") { return .unknown }
+        if has("package.nw") || has("nw.pak") { return .unknown }   // package.json 을 못 찾은 NW.js 흔적
         if has("index.html") { return .electron }
         return .unknown
     }

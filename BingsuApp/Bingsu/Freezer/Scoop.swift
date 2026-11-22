@@ -33,9 +33,14 @@ enum Scoop {
     static let mvmzStateBase = "bingsu-state-"
     /// 한 게임의 상태 저장 칸 수 상한
     static let maxStates = 30
-    /// 자동 저장 칸 (빌드 49 추가): `Bingsu-auto`, MV·MZ `bingsu-auto`. 게임을 나갈 때와 일정 간격으로 덮어쓴다
+    /// 자동 저장 칸 (빌드 49 추가): `Bingsu-auto`, MV·MZ `bingsu-auto`. 즐겨찾기 아닌 자동 저장은 `autoKeep`(1)개만 두고 덮어쓴다.
+    /// 자동 저장을 즐겨찾기하면 그 칸은 그대로 남고, 다음 자동 저장은 빈 번호(`Bingsu-auto-02`…)에 새로 쓴다 (복사 없음)
     static let autoBase = "Bingsu-auto"
     static let mvmzAutoName = "bingsu-auto"
+    /// 즐겨찾기 아닌 자동 저장을 몇 개 남기나
+    static let autoKeep = 1
+    /// 자동 저장 칸 번호 상한 (즐겨찾기한 것 포함)
+    static let maxAutos = 30
     static let autoKey = "bingsu.autoScoop"
     /// 자동 저장 켜짐 (기본 켬, 상태 저장 목록에서 끄고 켬)
     static var autoOn: Bool { UserDefaults.standard.object(forKey: autoKey) as? Bool ?? true }
@@ -45,14 +50,15 @@ enum Scoop {
     /// 빠른 저장 칸 하나 또는 상태 저장 칸(1…30)
     enum Slot: Hashable, Identifiable, Comparable {
         case quick
-        case auto
+        /// 1 = 옛 `Bingsu-auto`, 2… = `Bingsu-auto-02`…
+        case auto(Int)
         case state(Int)
         var id: String { tag }
         /// 사진·이름 파일에 쓰는 짧은 이름 ("quick", "03")
         var tag: String {
             switch self {
             case .quick: return "quick"
-            case .auto: return "auto"
+            case .auto(let n): return n == 1 ? "auto" : String(format: "auto-%02d", n)
             case .state(let n): return String(format: "%02d", n)
             }
         }
@@ -75,7 +81,7 @@ enum Scoop {
         let mv = dish.recipe == .rpgMakerMV
         switch slot {
         case .quick: return mv ? mvmzName : baseName
-        case .auto: return mv ? mvmzAutoName : autoBase
+        case .auto(let n): return (mv ? mvmzAutoName : autoBase) + (n == 1 ? "" : String(format: "-%02d", n))
         case .state(let n): return (mv ? mvmzStateBase : stateBase) + String(format: "%02d", n)
         }
     }
@@ -104,7 +110,11 @@ enum Scoop {
     static func slot(ofName name: String) -> Slot? {
         let base = (name as NSString).deletingPathExtension
         if base == baseName || base == mvmzName { return .quick }
-        if base == autoBase || base == mvmzAutoName { return .auto }
+        if base == autoBase || base == mvmzAutoName { return .auto(1) }
+        for head in [autoBase + "-", mvmzAutoName + "-"] where base.hasPrefix(head) {
+            let rest = base.dropFirst(head.count)
+            if rest.count == 2, rest.allSatisfy(\.isASCII), let n = Int(rest), (2...maxAutos).contains(n) { return .auto(n) }
+        }
         for head in [stateBase, mvmzStateBase] where base.hasPrefix(head) {
             let rest = base.dropFirst(head.count)
             if rest.count == 2, rest.allSatisfy(\.isASCII), let n = Int(rest), (1...maxStates).contains(n) { return .state(n) }
@@ -126,6 +136,8 @@ enum Scoop {
         let slot: Slot
         let date: Date
         var name: String?
+        /// 즐겨찾기: 지우기·덮어쓰기 막음
+        var starred = false
         var id: String { slot.id }
     }
 
@@ -136,11 +148,12 @@ enum Scoop {
         let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey],
                                                                  options: [.skipsHiddenFiles])) ?? []
         let names = ScoopShelf.names(dish)
+        let stars = ScoopShelf.stars(dish)
         var out: [Entry] = []
         for u in items where u.pathExtension.lowercased() == ext {
             guard let slot = slot(ofName: u.lastPathComponent), u.lastPathComponent == fileName(dish, slot),
                   let d = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { continue }
-            out.append(Entry(slot: slot, date: d, name: names[slot.tag]))
+            out.append(Entry(slot: slot, date: d, name: names[slot.tag], starred: stars.contains(slot.tag)))
         }
         return out.sorted { $0.date > $1.date }
     }
@@ -150,15 +163,56 @@ enum Scoop {
         entries(dish).filter { if case .state = $0.slot { return true }; return false }.count
     }
 
+    /// 새로 저장할 칸: 빈 칸, 30칸이 다 찼으면 즐겨찾기가 아닌 상태 저장 중 가장 오래된 칸 (그 칸의 이름은 지운다 —
+    /// 파일·사진은 저장하면서 바뀐다). 30칸이 모두 즐겨찾기면 nil
+    static func slotForNew(_ dish: Dish) -> Slot? {
+        if let s = freeState(dish) { return s }
+        let stars = ScoopShelf.stars(dish)
+        guard let old = entries(dish).last(where: { if case .state = $0.slot { return !stars.contains($0.slot.tag) }; return false }) else { return nil }
+        NSLog("[Scoop] 칸이 다 차서 가장 오래된 \(old.slot.tag) 에 새로 저장")
+        ScoopShelf.setName(nil, dish, old.slot)
+        return old.slot
+    }
+
     /// 새 칸 번호: 비어 있는 가장 작은 번호. 30칸이 다 찼으면 nil
     static func freeState(_ dish: Dish) -> Slot? {
         let used = Set(entries(dish).map(\.slot))
         return (1...maxStates).lazy.map(Slot.state).first { !used.contains($0) }
     }
 
+    /// 즐겨찾기한 칸인지 (지우기·덮어쓰기 전에 본다)
+    static func isProtected(_ dish: Dish, _ slot: Slot) -> Bool { ScoopShelf.isStarred(dish, slot) }
+
+    /// 이번 자동 저장을 쓸 칸: 즐겨찾기 아닌 자동 저장이 `autoKeep`개보다 적으면 빈 번호, 아니면 그중 가장 오래된 칸.
+    /// 즐겨찾기한 자동 저장은 건드리지 않는다. 쓸 칸이 없으면 nil
+    static func autoSlot(_ dish: Dish) -> Slot? {
+        let stars = ScoopShelf.stars(dish)
+        let autos = entries(dish).filter { if case .auto = $0.slot { return true }; return false }
+        let loose = autos.filter { !stars.contains($0.slot.tag) }
+        if loose.count < autoKeep {
+            let used = Set(autos.map(\.slot))
+            if let free = (1...maxAutos).lazy.map(Slot.auto).first(where: { !used.contains($0) }) { return free }
+        }
+        guard let old = loose.last else { return nil }
+        ScoopShelf.setName(nil, dish, old.slot)
+        return old.slot
+    }
+
+    /// 즐겨찾기 아닌 자동 저장을 최근 `autoKeep`개만 남긴다 (즐겨찾기를 뺀 뒤 넘친 것). 자동 저장이 끝난 뒤에 부른다
+    @MainActor
+    static func pruneAutos(_ dish: Dish) {
+        let stars = ScoopShelf.stars(dish)
+        let loose = entries(dish).filter { if case .auto = $0.slot { return !stars.contains($0.slot.tag) }; return false }
+        for e in loose.dropFirst(autoKeep) {
+            NSLog("[Scoop] 오래된 자동 저장 지움 \(e.slot.tag)")
+            remove(dish, e.slot)
+        }
+    }
+
     /// 칸 지우기 (파일·사진·이름). 일시정지 중(게임이 멈춘 채)에 부른다: 지운 이름을 save.json 에 표식으로 남겨 다른 기기에서도 지운다
     @MainActor
     static func remove(_ dish: Dish, _ slot: Slot) {
+        guard !isProtected(dish, slot) else { NSLog("[Scoop] 즐겨찾기 칸은 지우지 않음 \(slot.tag)"); return }
         guard let u = url(dish, slot), let name = fileName(dish, slot) else { return }
         IceTray.sync(dish, allowUnpack: false)
         try? FileManager.default.removeItem(at: u)
@@ -216,7 +270,7 @@ enum Scoop {
             case "fill": return (t, .fill)
             default:
                 guard let op = Op(rawValue: String(w[0])) else { return nil }
-                let slot: Slot = w.count > 1 ? (w[1] == "auto" ? .auto : Int(w[1]).map(Slot.state) ?? .quick) : .quick
+                let slot: Slot = w.count > 1 ? (w[1] == "auto" ? .auto(1) : Int(w[1]).map(Slot.state) ?? .quick) : .quick
                 return (t, .run(op, slot))
             }
         }
@@ -236,7 +290,7 @@ enum Scoop {
     /// 불러오기는 파일을 읽어 확인한 뒤 빙수 장면으로 넘기고 게임이 다시 돌 때 바뀐다.
     /// 불러오는 동안 맵 장면이 새 게임 객체로 한 프레임이라도 돌지 않게, 불러오기 화면(Scene_Load)처럼 맵이 아닌 장면에서 바꾼다
     static let mvmzScript = #"""
-    const NAME = /^bingsu-(quick|auto|state-[0-9][0-9])$/.test(String(name)) ? String(name) : "bingsu-quick";
+    const NAME = /^bingsu-(quick|auto(-[0-9][0-9])?|state-[0-9][0-9])$/.test(String(name)) ? String(name) : "bingsu-quick";
     try {
       if (typeof SceneManager === "undefined" || typeof DataManager === "undefined" || typeof Scene_Map === "undefined" ||
           typeof StorageManager === "undefined" || typeof Scene_Base === "undefined") return "unsupported";
@@ -246,7 +300,7 @@ enum Scoop {
         // MV 는 저장 번호로 파일 이름을 만든다. 빙수 이름만 따로 (게임 슬롯·global.rpgsave 목록에 넣지 않음)
         const path = StorageManager.localFilePath;
         StorageManager.localFilePath = function (id) {
-          return /^bingsu-(quick|auto|state-[0-9][0-9])$/.test(String(id)) ? this.localFileDirectoryPath() + id + ".rpgsave" : path.apply(this, arguments);
+          return /^bingsu-(quick|auto(-[0-9][0-9])?|state-[0-9][0-9])$/.test(String(id)) ? this.localFileDirectoryPath() + id + ".rpgsave" : path.apply(this, arguments);
         };
         StorageManager.__bingsuQuick = 2;
       }

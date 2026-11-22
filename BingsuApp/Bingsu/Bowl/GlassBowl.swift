@@ -85,7 +85,7 @@ struct GlassBowl: UIViewRepresentable {
         ucc.addUserScript(WKUserScript(source: BowlScripts.atDocumentStart(restore: freezerEnabled ? freezer.loadLocalStorage() : nil,
                                                                            keyPrefix: prefix, freezer: freezerEnabled,
                                                                            desktopSpoof: !dish.isRemote,
-                                                                           renderScale: quality.renderScale, fpsCap: fpsCap,
+                                                                           renderScale: Self.renderScale(dish, quality), pixel: Self.pixelGame(dish), fpsCap: fpsCap,
                                                                            volume: BingsuApp.gameVolume, keysToDocument: mvmz != nil || redBean != nil),
                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
         if let redBean {
@@ -151,6 +151,9 @@ struct GlassBowl: UIViewRepresentable {
         if dish.knownWeb == .pokerogue || mvmz != nil, let log = DiagLog(dishID: dish.id) {
             ucc.addUserScript(WKUserScript(source: BowlScripts.diag, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             ucc.add(context.coordinator, name: "diag")
+            context.coordinator.startDiag(log)
+        } else if redBean != nil, let log = DiagLog(dishID: dish.id) {
+            // Electron·NW.js: 측정 스크립트 없이 기록만 (호환 보고서 첫 항목·발열 단계, 빌드 53)
             context.coordinator.startDiag(log)
         }
         #endif
@@ -255,6 +258,22 @@ struct GlassBowl: UIViewRepresentable {
 
     static func storeID(for dish: Dish) -> UUID { WebStoreID.id(for: WebStoreID.key(for: dish)) }
 
+    /// 기기 화면 배율 (iPhone 3, iPad 2)
+    @MainActor static var deviceScale: Double {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return Double(scene?.screen.scale ?? 2)
+    }
+
+    /// 이 게임에 덮어쓸 devicePixelRatio (§5-1). 보정 파일의 배율 상한은 화질이 자동일 때만
+    @MainActor static func renderScale(_ dish: Dish, _ quality: Quality) -> Double? {
+        var cap: Double?
+        if DishPrefsStore.shared.prefs(for: dish.id).quality == nil, case .cap(let n)? = SyrupShelf.forDish(dish).renderScale { cap = n }
+        return quality.renderScale(device: deviceScale, extraCap: cap, pixel: pixelGame(dish))
+    }
+
+    /// 보정 파일이 도트 게임이라고 한 게임 (그 밖은 페이지가 캔버스를 보고 정한다)
+    static func pixelGame(_ dish: Dish) -> Bool { SyrupShelf.forDish(dish).renderScale == .pixel }
+
     /// 게임별 웹 저장소를 지운다. WebKit 은 이 일을 부른 스레드의 런루프로 끝을 알려 주는데,
     /// `try await WKWebsiteDataStore.remove(forIdentifier:)` 는 메인이 아닌 스레드에서 불려 그 런루프가 먼저 사라져
     /// WebKit 안에서 앱이 죽었다(저장 데이터까지 삭제). 그래서 꼭 메인 스레드에서 부르고 끝날 때까지 기다린다.
@@ -279,6 +298,8 @@ struct GlassBowl: UIViewRepresentable {
         var onPageSize: ((CGSize) -> Void)?
         var onCredentialField: ((String, CredentialGuard.Kind) -> Void)?
         private var lastCredentialAt = Date.distantPast
+        /// 이번 실행에서 호환 보고서에 이미 센 이름
+        private var compatSeen: Set<String> = []
         /// 스크립트에 마지막으로 알린 배율 (바뀐 때만 다시 알린다)
         var strawScale: CGFloat = 0
         private let holdHaptic = UIImpactFeedbackGenerator(style: .light)
@@ -464,6 +485,16 @@ struct GlassBowl: UIViewRepresentable {
                     if (d["event"] as? String) == "error" {
                         let id = dish.id, msg = clip(d["msg"], 1200), src = d["src"].map { clip($0, 200) }
                         Task { @MainActor in ReceiptDesk.shared.noteError(dishID: id, kind: .web, message: msg, source: src) }
+                    }
+                    // 호환 보고서 (§4.1): 짧은 이름으로 바꾸고, 한 번 켤 때 이름마다 한 번만 센다
+                    if (d["event"] as? String) == "compat", !dish.isRemote, let key = CompatReport.key(clip(d["msg"], 200)),
+                       compatSeen.count < 200, compatSeen.insert(key).inserted {
+                        let id = dish.id, title = dish.title
+                        Task { @MainActor in PerfLogStore.shared.noteCompat(key, id: id, title: title) }
+                        NSLog("[Bowl] compat key %@", key)
+                        #if DEBUG
+                        diag?.write("compat " + key)
+                        #endif
                     }
                     #if DEBUG
                     NSLog("[Bowl] %@ %@ %@", clip(d["event"], 40), clip(d["msg"], 300), clip(d["src"], 120))

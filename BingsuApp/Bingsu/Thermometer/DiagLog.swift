@@ -8,6 +8,8 @@ final class DiagLog {
     private let handle: FileHandle
     private let start = Date()
     private let queue = DispatchQueue(label: "bingsu.diag")
+    /// 가장 최근에 연 기록 (게임 화면 밖에서 한 줄 남길 때: iPhone Duo 자세)
+    static weak var current: DiagLog?
 
     init?(dishID: String) {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Diag", isDirectory: true)
@@ -18,6 +20,7 @@ final class DiagLog {
         guard FileManager.default.createFile(atPath: url.path, contents: nil),
               let h = try? FileHandle(forWritingTo: url) else { return nil }
         handle = h
+        Self.current = self
         write("open \(dishID)")
     }
 

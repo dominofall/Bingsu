@@ -9,12 +9,24 @@ import SwiftUI
 /// 좌표는 모두 화면 전체(안전 영역을 무시한) 기준.
 enum GameFrame {
     /// `area` 안에 `aspect`(가로/세로)를 지켜 가장 크게, 가운데
-    static func fit(aspect: CGFloat, in area: CGRect) -> CGRect {
+    /// `yBias` 는 남는 세로 공간 중 게임 위에 둘 몫 (0.5 = 가운데, 0.75 = 아래쪽으로 3:1)
+    static func fit(aspect: CGFloat, in area: CGRect, yBias: CGFloat = 0.5) -> CGRect {
         guard area.width > 0, area.height > 0 else { return .zero }
         guard aspect.isFinite, aspect > 0 else { return area }
         var w = area.width, h = w / aspect
         if h > area.height { h = area.height; w = h * aspect }
-        return CGRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h)
+        return CGRect(x: area.midX - w / 2, y: area.minY + (area.height - h) * yBias, width: w, height: h)
+    }
+
+    /// 세로 화면에서 패드가 있을 때 게임을 패드 쪽으로 치우치게 (위 3 : 아래 1).
+    /// 2026-11-14(bde6006) 가운데로 바꿨더니 게임이 위로 올라가 PIP 와 나란히 두기 어려워져 되돌림 (사용자 2026-11-22)
+    static let portraitPadBias: CGFloat = 0.75
+
+    /// 세로 화면 게임 자리: `portraitArea` 안에서 패드가 있으면 패드 쪽으로 3:1, 패드가 없거나 반 접기면 가운데
+    static func portraitFit(aspect: CGFloat, size: CGSize, insets: UIEdgeInsets, band: CGFloat, padTop: CGFloat?) -> CGRect {
+        let area = portraitArea(size: size, insets: insets, band: band, padTop: padTop)
+        let fold = HingeStore.shared.pose.halfFoldLine(size: size, insets: insets)
+        return fit(aspect: aspect, in: area, yBias: padTop != nil && fold == nil ? portraitPadBias : 0.5)
     }
 
     /// 세로 화면에서 쓸 수 있는 영역: 위 안전 영역 + `band`(눈송이 줄, 눈송이가 패드 안이면 작게) 아래부터

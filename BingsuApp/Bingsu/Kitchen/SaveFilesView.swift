@@ -143,6 +143,12 @@ struct SaveFilesView: View {
         }
     }
 
+    /// 불러오기 목록에서 즐겨찾기한 빙수 저장 칸 (지우기 막음)
+    private func starred(_ c: IceCube) -> Bool {
+        guard let slot = Scoop.slot(ofName: c.fileName), Scoop.fileName(dish, slot) == c.fileName else { return false }
+        return Scoop.isProtected(dish, slot)
+    }
+
     /// 파일 한 줄. 누르면 그 행에 붙은 메뉴 (iPad 에서도 행 옆에 뜬다)
     private func row(_ c: IceCube) -> some View {
         Menu {
@@ -156,14 +162,14 @@ struct SaveFilesView: View {
             Button { export(IceCubes.exportAll([c], dish: dish)) } label: { Label("PC로 내보내기", systemImage: "square.and.arrow.up") }
             if !running {
                 Button { replaceTarget = c; pick() } label: { Label("PC 세이브로 바꾸기", systemImage: "arrow.left.arrow.right") }
-                if !c.isSnapshot {
+                if !c.isSnapshot && !starred(c) {
                     Button(role: .destructive) { deleting = c } label: { Label("지우기", systemImage: "trash") }
                 }
             }
         } label: { SaveFileRow(cube: c, dish: dish, label: IceCubes.label(c, dish: dish)) }
             .foregroundStyle(.primary)
             .swipeActions {
-                if !c.isSnapshot {
+                if !c.isSnapshot && !starred(c) {
                     Button(role: .destructive) { deleting = c } label: { Label("지우기", systemImage: "trash") }
                         .tint(.red)
                         .disabled(running)

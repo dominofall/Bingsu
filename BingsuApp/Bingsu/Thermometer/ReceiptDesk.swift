@@ -39,10 +39,21 @@ final class ReceiptDesk {
         var lines: [String]
     }
 
+    /// iPhone Duo 자세가 바뀐 때 한 줄 (빌드 53). 숫자·자세 이름만
+    struct PostureNote: Codable, Equatable {
+        var at: Date
+        var dishID: String
+        var line: String
+    }
+
     private struct Store: Codable {
         var notes: [Note] = []
         var launch: Launch?
+        /// 옛 파일에는 없다
+        var postures: [PostureNote]?
     }
+
+    static let maxPostures = 40
 
     static let maxNotesPerDish = 8
     static let maxNotes = 40
@@ -93,7 +104,18 @@ final class ReceiptDesk {
         scheduleSave()
     }
 
+    /// iPhone Duo 자세가 바뀌었다 (PostureWatch). 최근 40줄만
+    func notePosture(dishID: String, line: String) {
+        var list = store.postures ?? []
+        list.append(PostureNote(at: Date(), dishID: dishID, line: String(line.prefix(300))))
+        if list.count > Self.maxPostures { list.removeFirst(list.count - Self.maxPostures) }
+        store.postures = list
+        scheduleSave()
+    }
+
     // MARK: 읽기
+
+    func postures(for dishID: String) -> [PostureNote] { (store.postures ?? []).filter { $0.dishID == dishID } }
 
     static let lastDishKey = "bingsu.receipt.lastDish"
     /// 마지막으로 연 게임 (설정 › 진단 정보 보내기의 기본 선택)

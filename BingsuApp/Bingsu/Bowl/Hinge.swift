@@ -136,3 +136,85 @@ struct HalfFoldStandPanel: View {
         .buttonStyle(.plain)
     }
 }
+
+// MARK: - 자세 판별 (빌드 53, docs/duo/POSTURE.md)
+
+/// iPhone Duo 를 어떻게 들고·세웠는지. 화면 배치(`isTent`·`halfFoldLine`)와는 따로, 기록과 어긋남 안내에만 쓴다
+enum HingePosture: String, Codable, CaseIterable {
+    case closed, open, laptop, handheld, tent, misaligned, unknown
+
+    var label: String {
+        switch self {
+        case .closed: return "닫힘"
+        case .open: return "펼침"
+        case .laptop: return "노트북"
+        case .handheld: return "손에 쥔 반 접기"
+        case .tent: return "텐트"
+        case .misaligned: return "어긋남"
+        case .unknown: return "모름"
+        }
+    }
+
+    /// 판별에 넣는 값. 중력은 몸체마다 그 몸체의 켜진 화면 기준(z 가 화면 밖으로; 화면이 위를 보면 z ≈ -1)
+    struct Input: Equatable {
+        var available: Bool
+        var degrees: CGFloat
+        /// 켜진 화면이 바깥 화면인가 (카메라 띠)
+        var outerScreen: Bool
+        var size: CGSize
+        /// 안쪽 화면: 아래 절반 몸체. 바깥 화면: 켜진 몸체
+        var lower: SIMD3<Double>?
+        /// 안쪽 화면: 위 절반 몸체
+        var upper: SIMD3<Double>?
+        /// 움직임(중력 뺀 가속도)이 커서 판별을 미룬다
+        var shaking = false
+    }
+
+    /// 아래 몸체가 수평이라고 볼 기울기 (도)
+    static let laptopFlatDegrees: Double = 15
+    /// 텐트 어긋남: 켜진 바깥 화면의 z 가 이보다 크면 아래(책상 쪽)를 본다 (약 37° 안)
+    static let tentDownZ: Double = 0.8
+    /// 안쪽 어긋남: 위 몸체 z 가 이보다 크고(화면이 아래로) 아래 몸체 z 가 -이것보다 작을(화면이 위로) 때
+    static let innerFlipZ: Double = 0.5
+
+    /// 판별. nil 이면 이번 값은 버린다(흔들림 — 앞 판별을 그대로 둔다)
+    static func classify(_ i: Input) -> HingePosture? {
+        guard i.available else { return .unknown }
+        if i.degrees < HingePose.tentMinDegrees { return .closed }
+        if i.shaking { return nil }
+        if i.outerScreen {
+            guard let g = unit(i.lower ?? i.upper) else { return .tent }
+            return g.z > tentDownZ ? .misaligned : .tent
+        }
+        if i.degrees > HingePose.halfFoldMaxDegrees { return .open }
+        guard let lo = unit(i.lower) else { return .unknown }
+        if let up = unit(i.upper), up.z > innerFlipZ, lo.z < -innerFlipZ { return .misaligned }
+        // 안쪽 화면이 가로로 켜진 25°~165° 는 표에 없다: 책상에 눕힌 노트북 모양이 아니니 손에 쥔 쪽으로 센다
+        guard i.size.height > i.size.width else { return .handheld }
+        return -lo.z >= cos(laptopFlatDegrees * .pi / 180) ? .laptop : .handheld
+    }
+
+    private static func unit(_ v: SIMD3<Double>?) -> SIMD3<Double>? {
+        guard let v else { return nil }
+        let n = (v * v).sum().squareRoot()
+        return n > 0.3 ? v / n : nil
+    }
+
+    /// 같은 판별이 1초 이어져야 바꾼다 (손떨림·들어 올리는 순간의 깜빡임 방지)
+    struct Debounce {
+        static let hold: TimeInterval = 1
+        private(set) var current: HingePosture?
+        private var candidate: HingePosture?
+        private var since: TimeInterval = 0
+
+        /// 바뀌었으면 true
+        mutating func feed(_ p: HingePosture?, at t: TimeInterval) -> Bool {
+            guard let p else { return false }
+            if p == current { candidate = nil; return false }
+            if p != candidate { candidate = p; since = t }
+            guard t - since >= Self.hold else { return false }
+            current = p; candidate = nil
+            return true
+        }
+    }
+}

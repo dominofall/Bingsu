@@ -1,0 +1,10 @@
+{
+  "about": "빙수 시험용 NW.js 게임(tools/compat-fixtures/nwjs-plain). 보정 파일이 방향·프레임·키 줄을 바꾸는지 확인용",
+  "match": { "packageName": "bingsu-fixture-nwjs", "files": ["data/items.json"] },
+  "values": {
+    "orientation": "landscape",
+    "fpsCap": 30,
+    "keyStrip": ["Space", "KeyS", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"],
+    "renderScale": "pixel"
+  }
+}

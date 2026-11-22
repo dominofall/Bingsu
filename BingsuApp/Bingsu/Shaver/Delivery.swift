@@ -465,8 +465,15 @@ final class Delivery: ObservableObject {
         }
         if let m = s.mvmz { manifest["mvmz"] = m.info.manifest }
         if let e = s.electron { manifest["electron"] = e.info.manifest }
+        // 게임 zip 에 든 bingsu.json 의 보정 값(values)은 옮겨 둔다 (명세 IMPLEMENTATION-web3.md §4.2, 아는 키만 읽는 것은 SyrupShelf)
+        if let own = MVMZProbe.json(s.root, manifestName)?["values"] as? [String: Any], !own.isEmpty,
+           JSONSerialization.isValidJSONObject(own), ((try? JSONSerialization.data(withJSONObject: own))?.count ?? .max) <= 16 * 1024 {
+            manifest["values"] = own
+            NSLog("[Delivery] bingsu.json values 옮김: \(own.keys.sorted().joined(separator: ","))")
+        }
         try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
             .write(to: s.root.appendingPathComponent(manifestName))
+        SyrupShelf.forget(id)
 
         let final = gamesDir.appendingPathComponent(id, isDirectory: true)
         // 이 id 의 패치 기록은 게임 파일이 통째로 바뀌면(업데이트) 쓸 수 없고, 새 게임이면 예전에 지운 같은 id 의 것이다
@@ -740,7 +747,9 @@ final class Delivery: ObservableObject {
             // 이름이 정해진 런타임 파일과 pak 만 든 locales 만 지운다 (게임 데이터 .dat·.bin 을 지우지 않게)
             if newShape {
                 let paksOnly = name == "locales" && ((try? fm.contentsOfDirectory(atPath: f.path)) ?? ["?"]).allSatisfy { $0.lowercased().hasSuffix(".pak") }
-                if electronJunk.contains(name) || paksOnly { try? fm.removeItem(at: f) }
+                // 일반 NW.js 배포 폴더의 런타임 (빌드 53): 이름이 정해진 것만
+                let nwJunk = ["nw.pak", "nw_100_percent.pak", "nw_200_percent.pak", "natives_blob.bin", "credits.html", "notification_helper.exe"].contains(name.lowercased())
+                if electronJunk.contains(name) || paksOnly || nwJunk { try? fm.removeItem(at: f) }
             } else if recipe == .electron, (electronJunk.contains(name) || name == "locales" || (exts.contains(ext) && name != "soundfont.sf2")) {
                 try? fm.removeItem(at: f)
             }

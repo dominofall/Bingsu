@@ -6,7 +6,8 @@ import UIKit
 /// 누른 자리의 키를 그대로 게임에 보내고(누를 때 누름, 뗄 때 뗌), 한글 조합은 게임이 한다.
 /// 글자 모드(빌드 42): 게임이 글자를 요청하는 화면(`Input.text_input`)에서는 키 대신 글자를 보낸다. 한글은 빙수가 조합(HangulComposer).
 ///
-/// 배치는 iPhone 키보드 그대로(사람들이 이미 익숙함). 맨 아래 줄 [123][🌐 한/영][스페이스][확인], 그 아래 왼쪽(iOS 🌐 자리)에 🎮 패드로.
+/// 배치는 iPhone 키보드 그대로(사람들이 이미 익숙함). 맨 아래 줄 [123][🎮 패드로][스페이스][확인], 그 아래 왼쪽(iOS 🌐 자리)에 🌐 한/영.
+/// 처음엔 🌐 가 맨 아래 줄, 🎮 가 iOS 🌐 자리였는데 한/영을 iOS 습관대로 누르다 패드로 넘어가 버려 바꿨다 (사용자 2026-11-22)
 /// 위 줄은 ❄(빙수 메뉴) · esc · 방향키 · ⋯(tab·ctrl·alt·F키). iPad 는 iPad 키보드 배치.
 /// 색은 빙수 홈 하늘빛 위에 얼음 키, 확인은 빙수 파랑. 아이콘은 한 벌(24칸, 선 1.6)로 에셋 kb.*
 struct GameKeyboard: View {
@@ -213,23 +214,20 @@ struct GameKeyboard: View {
         }
         HStack(spacing: m.gap) {
             pageKey(w: u * 1.25 - m.gap, m: m)
-            langKey(w: u * 1.25 - m.gap, m: m)
+            padKey(w: u * 1.25 - m.gap, m: m)
             spaceKey(w: W - u * 5 - m.gap, m: m)
             returnKey(w: u * 2.5 - m.gap, m: m)
         }
     }
 
-    /// iOS 🌐 자리: 패드로 돌아가기. 🎤 자리는 비운다
+    /// iOS 🌐 자리: 한/영 (iOS 와 같은 자리라 손이 먼저 간다). 🎤 자리는 비운다
     private func phoneFoot(width W: CGFloat, m: Metrics) -> some View {
         let u = W / 10
         return HStack {
-            Button { releaseAll(); composer.reset(); onPad() } label: {
-                Image("kb.pad").renderingMode(.template).resizable().frame(width: 26, height: 26)
-                    .frame(width: u * 1.25, height: m.foot)
-                    .contentShape(Rectangle())
+            FootKey(width: u * 1.25, height: m.foot, onChange: langChange) {
+                Image("kb.globe").renderingMode(.template).resizable().frame(width: 26, height: 26)
             }
-            .foregroundStyle(KB.fnInk)
-            .accessibilityLabel("패드로 돌아가기")
+            .accessibilityLabel("한/영 바꾸기")
             Spacer()
         }
         .frame(height: m.foot)
@@ -370,18 +368,21 @@ struct GameKeyboard: View {
     private func langKey(w: CGFloat, m: Metrics) -> some View {
         KeyCapView(width: w, height: m.keyH, style: .fn, pop: nil) {
             icon("kb.globe", m)
-        } onChange: { down in
-            if textMode {
-                if down { tick(); composer.reset(); lang = lang == .ko ? .en : .ko; page = .abc }
-                return
-            }
-            if down {
-                press("AltRight", label: "한/영")
-                lang = lang == .ko ? .en : .ko
-                page = .abc
-            } else { release("AltRight") }
-        }
+        } onChange: { down in langChange(down) }
         .accessibilityLabel("한/영 바꾸기")
+    }
+
+    /// 한/영 키 누름·뗌 (자판 줄의 키와 iPhone 아래 🌐 자리가 같이 쓴다)
+    private func langChange(_ down: Bool) {
+        if textMode {
+            if down { tick(); composer.reset(); lang = lang == .ko ? .en : .ko; page = .abc }
+            return
+        }
+        if down {
+            press("AltRight", label: "한/영")
+            lang = lang == .ko ? .en : .ko
+            page = .abc
+        } else { release("AltRight") }
     }
 
     private func padKey(w: CGFloat, m: Metrics) -> some View {
@@ -500,6 +501,28 @@ struct KeyCapView<Label: View>: View {
                     .onEnded { _ in if pressed { pressed = false; onChange(false) } }
             )
             .zIndex(pressed ? 1 : 0)
+    }
+}
+
+/// 키 모양 없는 아래 자리 키 (iPhone 🌐 자리). 키처럼 닿을 때 누르고 뗄 때 뗀다
+private struct FootKey<Label: View>: View {
+    let width: CGFloat
+    let height: CGFloat
+    let onChange: (Bool) -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var pressed = false
+
+    var body: some View {
+        label()
+            .foregroundStyle(KB.fnInk)
+            .opacity(pressed ? 0.5 : 1)
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in if !pressed { pressed = true; onChange(true) } }
+                    .onEnded { _ in if pressed { pressed = false; onChange(false) } }
+            )
     }
 }
 

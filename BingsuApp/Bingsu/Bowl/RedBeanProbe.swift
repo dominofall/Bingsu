@@ -49,13 +49,41 @@ enum RedBeanProbe {
         return m
     }
 
-    /// 새 모양 Electron 앱인가 (옛 모양이 아니고 메인 스크립트가 있음)
+    /// 새 모양 Electron 앱인가 (옛 모양이 아니고 메인 스크립트가 있음), 또는 일반 NW.js 게임인가 (`nwShape`)
     static func looksLikeApp(_ folder: URL) -> Bool {
-        !isLegacyShape(folder) && mainScript(folder) != nil
+        !isLegacyShape(folder) && (nwShape(folder) != nil || mainScript(folder) != nil)
+    }
+
+    /// 일반 NW.js 게임(MV·MZ 가 아닌 것. MV·MZ 는 `RecipeDetector` 가 먼저 가른다)의 시작 화면과 배경 스크립트. 명세 IMPLEMENTATION-web3.md §2.
+    /// - `main` 이 `.html`(`.htm`) 이고 그 파일이 있으면 그것이 시작 화면 (배경 스크립트 없음)
+    /// - `main` 이 JS 인데 `package.json` 에 NW.js 설정(`window`·`node-remote`·`chromium-args`·`nodejs`·`webkit`)이 있고 메인이 `electron` 을
+    ///   부르지 않으면 NW.js 의 배경 스크립트(node-main). 시작 화면은 그 안의 `Window.open('….html')` → 폴더별 index.html
+    static func nwShape(_ folder: URL) -> (entry: String, script: String?)? {
+        guard !isLegacyShape(folder), let pkg = MVMZProbe.json(folder, "package.json") else { return nil }
+        let raw = (pkg["main"] as? String) ?? ""
+        if let m = cleanRelative(raw), ["html", "htm"].contains((m as NSString).pathExtension.lowercased()) {
+            return exists(folder, m) && !isDirectory(folder, m) ? (m, nil) : nil
+        }
+        let nwKeys = ["window", "node-remote", "chromium-args", "nodejs", "webkit", "node-main"]
+        guard nwKeys.contains(where: { pkg[$0] != nil }), let js = mainScript(folder) else { return nil }
+        let text = self.text(folder, js) ?? ""
+        if text.range(of: #"require\s*\(\s*['"`]electron['"`]"#, options: .regularExpression) != nil { return nil }
+        let dir = (js as NSString).deletingLastPathComponent
+        var entry: String?
+        let open = try! NSRegularExpression(pattern: #"Window\.open\s*\(\s*['"`]([^'"`]{1,260})['"`]"#)
+        let ns = text as NSString
+        for m in open.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            guard let rel = htmlPath(ns.substring(with: m.range(at: 1))) else { continue }
+            if let hit = [normalize(join(dir, rel)), normalize(rel)].compactMap({ $0 }).first(where: { exists(folder, $0) && !isDirectory(folder, $0) }) { entry = hit; break }
+        }
+        if entry == nil { entry = [join(dir, "index.html"), "index.html"].first { exists(folder, $0) } }
+        guard let entry else { return nil }
+        return (entry, js)
     }
 
     /// 새 모양 Electron 앱을 읽는다. 앱이 아니면 nil, 앱인데 열 수 없으면 `.failure`
     static func probe(folder: URL) -> Swift.Result<Result, Failure>? {
+        if let nw = nwShape(folder) { return .success(probeNW(folder, entry: nw.entry, script: nw.script)) }
         guard !isLegacyShape(folder), let main = mainScript(folder) else { return nil }
         let pkg = MVMZProbe.json(folder, "package.json") ?? [:]
         let mainText = text(folder, main) ?? ""
@@ -105,12 +133,33 @@ enum RedBeanProbe {
         if title.isEmpty { title = name ?? "" }
         if title.isEmpty { title = folder.lastPathComponent }
 
-        let info = ElectronInfo(main: main, entry: entry, inputStyle: pointer ? .pointer : .pad,
+        let iso = isolationHints(mainText)
+        var info = ElectronInfo(main: main, entry: entry, inputStyle: pointer ? .pointer : .pad,
                                 nodeIntegration: prefs.nodeIntegration, preload: preload, nativeAddons: addons,
                                 keys: StrawKeys.top(counts.keyNames))
+        info.sandbox = iso.sandbox; info.contextIsolation = iso.contextIsolation
         return .success(Result(info: info, title: String(title.prefix(200)), packageName: (name?.isEmpty ?? true) ? nil : name,
                                version: (pkg["version"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                                keyListeners: counts.keys, pointerListeners: counts.pointer, gamepad: counts.gamepad))
+    }
+
+    /// 일반 NW.js 게임. 화면에 Node 가 늘 있으므로 nodeIntegration = 참, preload 없음. 제목은 `window.title` → productName → <title> → name
+    private static func probeNW(_ folder: URL, entry: String, script: String?) -> Result {
+        let pkg = MVMZProbe.json(folder, "package.json") ?? [:]
+        let counts = listenerCounts(folder, skip: script ?? "")
+        let pointer = !counts.gamepad && counts.pointer > 0 && counts.keys * 5 <= counts.pointer
+        let addons = files(folder, maxCount: 20_000).filter { $0.lowercased().hasSuffix(".node") }.prefix(20).map { $0 }
+        let win = pkg["window"] as? [String: Any]
+        var title = ((win?["title"] as? String) ?? (pkg["productName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty, let html = text(folder, entry, limit: 2 * 1024 * 1024) { title = htmlTitle(html) ?? "" }
+        let name = (pkg["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { title = name ?? "" }
+        if title.isEmpty { title = folder.lastPathComponent }
+        let info = ElectronInfo(main: script ?? entry, entry: entry, inputStyle: pointer ? .pointer : .pad, nodeIntegration: true,
+                                preload: nil, nativeAddons: addons, keys: StrawKeys.top(counts.keyNames), nw: true)
+        return Result(info: info, title: String(title.prefix(200)), packageName: (name?.isEmpty ?? true) ? nil : name,
+                      version: (pkg["version"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                      keyListeners: counts.keys, pointerListeners: counts.pointer, gamepad: counts.gamepad)
     }
 
     // MARK: 글자 훑기
@@ -152,6 +201,12 @@ enum RedBeanProbe {
         // 템플릿 조각(${__dirname} 등)은 지운다
         s = s.replacingOccurrences(of: #"\$\{[^}]*\}"#, with: "", options: .regularExpression)
         return cleanRelative(s)
+    }
+
+    /// `webPreferences` 의 sandbox 참·contextIsolation 거짓 (글자로만). sandbox 는 적혀 있을 때만 참으로 본다 (빌드 53)
+    static func isolationHints(_ js: String) -> (sandbox: Bool, contextIsolation: Bool) {
+        (js.range(of: #"sandbox\s*:\s*true"#, options: .regularExpression) != nil,
+         js.range(of: #"contextIsolation\s*:\s*false"#, options: .regularExpression) == nil)
     }
 
     /// `webPreferences` 의 nodeIntegration·preload (글자로만, 못 읽으면 기본값 = 둘 다 없음)
@@ -271,19 +326,30 @@ struct ElectronInfo: Hashable, Sendable {
     var nativeAddons: [String] = []
     /// 게임 코드가 듣는 키(`KeyboardEvent.code`, 많이 나온 순 12개까지). nil = 이 판별 전에 가져온 게임 (터치 조작 §10)
     var keys: [String]?
+    /// 일반 NW.js 게임 (빌드 53). `main` 이 시작 화면(.html)과 같으면 배경 스크립트 없음. 예전 파일엔 없음 → 거짓
+    var nw = false
+    /// 글자로 읽은 webPreferences.sandbox 참 (preload 의 require 를 electron·events·timers·url 로 좁힌다). 예전 파일엔 없음 → 거짓
+    var sandbox = false
+    /// 글자로 읽은 webPreferences.contextIsolation (적혀 있지 않으면 참). 예전 파일엔 없음 → 참
+    var contextIsolation = true
+    /// NW.js 배경 스크립트(node-main 식 JS). 시작 화면만 있는 게임은 nil
+    var backgroundScript: String? { nw && main != entry ? main : nil }
 
     var manifest: [String: Any] {
         var m: [String: Any] = ["main": main, "entry": entry, "inputStyle": inputStyle.rawValue, "nodeIntegration": nodeIntegration]
         if let preload { m["preload"] = preload }
         if !nativeAddons.isEmpty { m["nativeAddons"] = nativeAddons }
         if let keys { m["keys"] = keys }
+        if nw { m["nw"] = true }
+        if sandbox { m["sandbox"] = true }
+        if !contextIsolation { m["contextIsolation"] = false }
         return m
     }
 
     init(main: String, entry: String, inputStyle: InputStyle, nodeIntegration: Bool = false, preload: String? = nil, nativeAddons: [String] = [],
-         keys: [String]? = nil) {
+         keys: [String]? = nil, nw: Bool = false) {
         self.main = main; self.entry = entry; self.inputStyle = inputStyle
-        self.nodeIntegration = nodeIntegration; self.preload = preload; self.nativeAddons = nativeAddons; self.keys = keys
+        self.nodeIntegration = nodeIntegration; self.preload = preload; self.nativeAddons = nativeAddons; self.keys = keys; self.nw = nw
     }
 
     /// bingsu.json 의 `electron`. 경로가 게임 폴더 밖을 가리키면 버린다
@@ -294,6 +360,8 @@ struct ElectronInfo: Hashable, Sendable {
         self.init(main: main, entry: entry, inputStyle: (m["inputStyle"] as? String).flatMap(InputStyle.init) ?? .pad,
                   nodeIntegration: m["nodeIntegration"] as? Bool ?? false, preload: preload,
                   nativeAddons: (m["nativeAddons"] as? [String] ?? []).prefix(20).map { String($0.prefix(200)) },
-                  keys: StrawKeys.sanitize(m["keys"] as? [Any]))
+                  keys: StrawKeys.sanitize(m["keys"] as? [Any]), nw: m["nw"] as? Bool ?? false)
+        sandbox = m["sandbox"] as? Bool ?? false
+        contextIsolation = m["contextIsolation"] as? Bool ?? true
     }
 }

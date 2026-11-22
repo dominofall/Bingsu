@@ -1,0 +1,6 @@
+{
+  "name": "bingsu-fixture-sandbox",
+  "productName": "빙수 시험 샌드박스",
+  "version": "0.5.3",
+  "main": "src/main.js"
+}

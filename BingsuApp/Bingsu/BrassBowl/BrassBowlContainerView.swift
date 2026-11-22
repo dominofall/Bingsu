@@ -75,6 +75,7 @@ struct BrassBowlContainerView: View {
     @AppStorage(PadPrefs.skinKey) private var gSkin: String?
     @AppStorage(PadPrefs.layoutsKey) private var gLayouts: Data?
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var posture = PostureWatch.shared
 
     private var padPrefs: PadPrefs { prefsStore.effectivePad(for: dish.id) }
     /// 워치 앱이 전면이고(닿음) 설정이 켜져 있으면 워치를 컨트롤러로 본다 → 가상 패드를 숨긴다 (실기기 피드백 2026-11-09)
@@ -139,6 +140,15 @@ struct BrassBowlContainerView: View {
             .ignoresSafeArea()
 
             if padShown && isPlaying && !showEditor { SpoonOverlay(controller: spoon, prefs: padPrefs) }
+            // 게임이 글자를 받는 중인데 패드 화면이면: 키보드로 바로 넘어가는 단추 (눈송이 반대편 위 구석)
+            if padShown && isPlaying && !showEditor && !showMenu && !keyboardShown && !HardKeyText.connected
+                && (engine.textInputActive || entryKorean != nil) {
+                KeyboardSwitchButton(leading: !(menuButtonPlace != .pad && GameFrame.orbLeading(menuButtonPlace == .topLeft))) {
+                    spoon.releaseAll()
+                    keyboardAuto = true   // 게임이 입력을 끝내면 저절로 내려간다
+                    withAnimation(.easeOut(duration: 0.2)) { showKeyboard = true }
+                }
+            }
             // 반 접기로 세워 두고 컨트롤러로 할 때: 아래 절반에 컨트롤러 상태·저장·불러오기·일시정지
             if !padShown && isPlaying && !showEditor && !keyboardShown {
                 GeometryReader { geo in
@@ -200,6 +210,8 @@ struct BrassBowlContainerView: View {
             // 게임 키보드에는 메뉴 키가 따로 있다 — 눈송이를 또 띄우지 않는다
             if !showMenu && !showEditor && !keyboardShown { menuButton }
             if showMenu { pauseBoard.zIndex(2) }
+            // iPhone Duo 어긋남: 게임은 일시정지 화면으로 멈추고 그 위에 안내 (PostureWatch)
+            if posture.notice { PostureNotice { posture.continueAnyway(); closePause() }.zIndex(4) }
             if showEditor {
                 SpoonLayoutEditor(prefs: padPrefs, backdrop: .game, target: dish.title,
                                   save: { k, a in setPadHere(padPrefs.withLayout(k, a)) },
@@ -261,6 +273,7 @@ struct BrassBowlContainerView: View {
             }
             recorder.setActive(phase == .active && visible)
         }
+        .onChange(of: posture.notice) { _, on in if on { showEditor = false; openPause() } }
         .onChange(of: visible) { _, v in
             if !v && showMenu { closePause(resume: false) }
             longSpoon?.enabled = v
@@ -486,16 +499,19 @@ struct BrassBowlContainerView: View {
     /// 자동 저장 칸에 조용히 저장 (알림 없음). 바쁘면(이벤트·메뉴 중) 30초 뒤 다시. 사진은 게임 안 Ruby 가 남기는 맵 화면
     private func autoSave(_ why: String, then: (() -> Void)? = nil) {
         guard Scoop.autoOn, scoopShown, isPlaying, !scoopRunning else { then?(); return }
+        // 최근 3개를 돌려 쓴다 (즐겨찾기한 자동 저장은 빼고)
+        guard let slot = Scoop.autoSlot(dish) else { then?(); return }
         lastAutoTry = Date()
         scoopRunning = true
         autoSaving = true
         Task {
-            let o = await engine.scoop(.save, .auto, dish: dish)
+            let o = await engine.scoop(.save, slot, dish: dish)
             scoopRunning = false
             autoSaving = false
-            NSLog("[BrassBowl] auto save (\(why)) → \(o)")
+            NSLog("[BrassBowl] auto save (\(why)) \(slot.tag) → \(o)")
             if o == .unsupported { scoopUnsupported = true }
             if o == .ok {
+                Scoop.pruneAutos(dish)
                 IceTray.sync(dish, allowUnpack: false)
                 Igloo.shared.afterPlay(dish, stillRunning: true)
                 refreshSaves()
@@ -508,8 +524,9 @@ struct BrassBowlContainerView: View {
 
     /// 저장: 바로 비어 있는 새 칸에 (빌드 50). 칸이 다 찼으면 알리고 목록을 연다
     private func saveNew() {
-        guard let slot = Scoop.freeState(dish) else {
-            showToast("저장 칸이 다 찼어요. 불러오기에서 지우거나 덮어써 주세요", tone: .fail)
+        // 30칸이 다 찼으면 즐겨찾기가 아닌 가장 오래된 칸에
+        guard let slot = Scoop.slotForNew(dish) else {
+            showToast("저장 칸 \(Scoop.maxStates)개가 모두 즐겨찾기예요. 불러오기에서 즐겨찾기를 빼 주세요", tone: .fail)
             return
         }
         quick(.save, slot)
@@ -817,7 +834,7 @@ struct BrassBowlContainerView: View {
             // 눈송이가 패드 안에 있으면 위쪽 눈송이 줄은 비워 두지 않는다
             let band: CGFloat = menuButtonPlace == .pad && padShown ? 8 : BowlContainerView.chrome
             let padTop = padShown ? padLayout(size, ins: ins)?.topEdge : nil
-            area = GameFrame.portraitArea(size: size, insets: ins, band: band, padTop: padTop)
+            return GameFrame.portraitFit(aspect: aspect, size: size, insets: ins, band: band, padTop: padTop)
         } else {
             area = GameFrame.landscapeArea(size: size, insets: ins)
             // 카메라 피하기: 위에 붙이고 남는 높이는 아래로 (−/+·메뉴 단추가 게임 대신 바탕 위에 놓인다)

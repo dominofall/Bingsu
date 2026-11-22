@@ -4,6 +4,7 @@ import UIKit
 /// 사진·이름은 이 기기에만 둔다(`Library/Application Support/ScoopShelf/<dataPathApp>/`): 다른 기기에서는 사진 없이 시각만 보인다.
 /// - 사진: 저장 순간 게임 화면 (일시정지 메뉴가 찍히지 않은 프레임), 긴 변 320px — 세이브 카드 자리(`SaveCard`)에
 /// - `names.json`: {칸: 이름}
+/// - `stars.json`: 즐겨찾기한 칸들 ["03", …]. 즐겨찾기한 칸은 지우기·덮어쓰기를 막는다 (자동 저장 칸은 즐겨찾기 대신 새 칸으로 옮겨 둔다)
 enum ScoopShelf {
     private static func dir(_ dish: Dish) -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -56,9 +57,25 @@ enum ScoopShelf {
         if let d = try? JSONEncoder().encode(all) { try? d.write(to: namesURL(dish), options: .atomic) }
     }
 
-    /// 칸을 지울 때 사진·이름도
+    private static func starsURL(_ dish: Dish) -> URL { dir(dish).appendingPathComponent("stars.json") }
+
+    static func stars(_ dish: Dish) -> Set<String> {
+        guard let d = try? Data(contentsOf: starsURL(dish)), d.count < 64 * 1024 else { return [] }
+        return Set((try? JSONDecoder().decode([String].self, from: d)) ?? [])
+    }
+
+    static func isStarred(_ dish: Dish, _ slot: Scoop.Slot) -> Bool { stars(dish).contains(slot.tag) }
+
+    static func setStar(_ on: Bool, _ dish: Dish, _ slot: Scoop.Slot) {
+        var all = stars(dish)
+        if on { all.insert(slot.tag) } else { all.remove(slot.tag) }
+        if let d = try? JSONEncoder().encode(all.sorted()) { try? d.write(to: starsURL(dish), options: .atomic) }
+    }
+
+    /// 칸을 지울 때 사진·이름·즐겨찾기도
     static func forget(_ dish: Dish, _ slot: Scoop.Slot) {
         if let n = Scoop.fileName(dish, slot) { SaveCard.forget(dish, n) }
         setName(nil, dish, slot)
+        setStar(false, dish, slot)
     }
 }

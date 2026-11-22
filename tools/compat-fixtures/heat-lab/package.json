@@ -1,0 +1,6 @@
+{
+  "name": "bingsu-fixture-heat",
+  "version": "0.5.3",
+  "main": "index.html",
+  "window": { "title": "빙수 시험 발열", "width": 1280, "height": 720 }
+}

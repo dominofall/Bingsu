@@ -15,11 +15,16 @@ extension BowlScripts {
     /// (`redbean` 메시지 `{ op: "window", w, h }`). 네이티브가 웹뷰를 그 크기로 만들고 화면에 맞게 줄인다.
     /// 목록에 없는 API 는 `undefined` 대신 기록 남기는 대역(Proxy)을 준다. 게임이 멈추지 않는 것이 먼저다.
     static func electronShim(_ info: ElectronInfo) -> String {
+        // 일반 NW.js(빙수 53): 시작 화면만 있으면 메인 스크립트 없음, node-main 식 배경 스크립트가 있으면 그것을 메인처럼 먼저 돌린다
+        let main: Any = info.nw ? (info.backgroundScript.map { "/app/" + $0 } ?? NSNull()) : "/app/" + info.main
         let cfg: [String: Any] = [
-            "main": "/app/" + info.main,
+            "nw": info.nw,
+            "main": main,
             "entry": "/app/" + info.entry,
             "nodeIntegration": info.nodeIntegration,
             "preload": info.preload.map { "/app/" + $0 } ?? NSNull(),
+            "sandbox": info.sandbox,
+            "isolation": info.contextIsolation,
             "addons": info.nativeAddons,
         ]
         let json = (try? JSONSerialization.data(withJSONObject: cfg)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -33,7 +38,10 @@ extension BowlScripts {
             (document.head || document.documentElement).appendChild(vp);
           } catch (e) {}
         \#(nodeKit)
+        \#(nwKit)
           const CFG = \#(json);
+          // 일반 NW.js 게임: Electron 대신 nw·nw.gui 를 주고 화면에 Node 가 늘 있다 (명세 IMPLEMENTATION-web3.md §2)
+          const NW = !!CFG.nw;
           const ORIGIN = "\#(RedBeanSchemeHandler.origin)";
           const post = (body) => { try { window.webkit.messageHandlers.bowl.postMessage(body); } catch (e) {} };
           const native = (body) => { try { window.webkit.messageHandlers.redbean.postMessage(body); } catch (e) {} };
@@ -91,6 +99,12 @@ extension BowlScripts {
               stdout: { write: (s) => { console.log(String(s)); return true; }, isTTY: false }, stderr: { write: (s) => { console.warn(String(s)); return true; }, isTTY: false },
               emitWarning: (w) => console.warn(String(w)),
             });
+            if (NW) {
+              // NW.js: process.type·versions.electron 이 없고 node-webkit 이 있다 (게임은 이것으로 PC 판 NW.js 인지 본다)
+              delete p.type; delete p.resourcesPath;
+              delete p.versions.electron; p.versions["node-webkit"] = "0.92.0"; p.versions.nw = "0.92.0"; p.versions["nw-flavor"] = "normal";
+              p.argv = ["/app/nw.exe"]; p.execPath = "/app/nw.exe";
+            }
             return p;
           };
           const mainProc = makeProcess("browser"), rendererProc = makeProcess("renderer");
@@ -171,7 +185,8 @@ extension BowlScripts {
             };
             requestAnimationFrame(tick);
           };
-          const setZoom = (k) => { const n = Number(k); if (!(n > 0.1 && n < 10)) return; if (n !== zoom) { zoom = n; reportSize(primary); } };
+          let nwWin = null;   // NW.js 창 크기 (NW 모드만)
+          const setZoom = (k) => { const n = Number(k); if (!(n > 0.1 && n < 10)) return; if (n !== zoom) { zoom = n; reportSize(primary || nwWin); } };
 
           // ---- webContents ----
           const makeWebContents = (win) => {
@@ -226,8 +241,9 @@ extension BowlScripts {
               if (o.fullscreen) this._enterFs(false);
               const wp = o.webPreferences || {};
               if (o.webPreferences && wp.zoomFactor) setZoom(wp.zoomFactor);
-              applyRenderer({ nodeIntegration: !!wp.nodeIntegration, preload: wp.preload ? path.resolve(String(wp.preload)) : null }, "BrowserWindow");
-              log("BrowserWindow " + this._cw + "x" + this._ch + " node=" + !!wp.nodeIntegration + " isolation=" + (wp.contextIsolation !== false) + " preload=" + (wp.preload ? path.basename(String(wp.preload)) : "-"));
+              applyRenderer({ nodeIntegration: !!wp.nodeIntegration, preload: wp.preload ? path.resolve(String(wp.preload)) : null,
+                              sandbox: wp.sandbox === true, isolation: wp.contextIsolation !== false }, "BrowserWindow");
+              log("BrowserWindow " + this._cw + "x" + this._ch + " node=" + !!wp.nodeIntegration + " isolation=" + (wp.contextIsolation !== false) + " sandbox=" + (wp.sandbox === true) + " preload=" + (wp.preload ? path.basename(String(wp.preload)) : "-"));
               reportSize(this);
               // 문서가 이미 떠 있으면 이벤트를 다음 틱에 낸다
               if (domState.dom) later(() => { this.emit("ready-to-show"); webContents.emit("dom-ready"); });
@@ -433,15 +449,25 @@ extension BowlScripts {
           }, "electron");
 
           // ---- 내장 모듈 ----
-          const builtins = (proc) => ({
+          const builtins = (proc) => NW ? nwBuiltins(proc) : ({
             electron: () => electron, fs: () => fs, "original-fs": () => fs, "fs/promises": () => fs.promises, path: () => path, os: () => os,
             events: () => EventEmitter, util: () => util, url: () => url, assert: () => assert, buffer: () => ({ Buffer: Buf, kMaxLength: 2 ** 31 - 1 }),
             timers: () => ({ setTimeout, clearTimeout, setInterval, clearInterval, setImmediate: setImm, clearImmediate: clearImm }),
             process: () => proc,
           });
+          // NW.js: electron 대신 nw.gui (require('electron') 은 진짜 NW.js 처럼 못 찾음 → 호환 보고)
+          function nwBuiltins(proc) {
+            return { "nw.gui": () => nwGui, fs: () => fs, "original-fs": () => fs, "fs/promises": () => fs.promises, path: () => path, os: () => os,
+                     events: () => EventEmitter, util: () => util, url: () => url, assert: () => assert, buffer: () => ({ Buffer: Buf, kMaxLength: 2 ** 31 - 1 }),
+                     timers: () => ({ setTimeout, clearTimeout, setInterval, clearInterval, setImmediate: setImm, clearImmediate: clearImm }),
+                     process: () => proc };
+          }
           const mainRealm = { builtins: builtins(mainProc), process: mainProc, global: window, setImmediate: setImm, clearImmediate: clearImm };
           const rendererRealm = { builtins: builtins(rendererProc), process: rendererProc, global: window, setImmediate: setImm, clearImmediate: clearImm };
           const mainLoader = kit.makeLoader(mainRealm), rendererLoader = kit.makeLoader(rendererRealm);
+          // sandbox: true 인 창의 preload: require 는 electron·events·timers·url 만 (Electron 규칙). process·Buffer·global 은 그대로
+          const sandboxBuiltins = {}; for (const k of ["electron", "events", "timers", "url"]) if (rendererRealm.builtins[k]) sandboxBuiltins[k] = rendererRealm.builtins[k];
+          const sandboxLoader = kit.makeLoader({ builtins: sandboxBuiltins, builtinsOnly: true, process: rendererProc, global: window, setImmediate: setImm, clearImmediate: clearImm });
 
           // ---- 화면 쪽 준비 (nodeIntegration·preload) ----
           const applied = { node: false, preload: null };
@@ -452,7 +478,9 @@ extension BowlScripts {
               const dir = path.dirname(CFG.entry);
               const mod = { id: ".", filename: CFG.entry, path: dir, exports: {}, loaded: false, parent: null, children: [], paths: [] };
               const req = rendererLoader.makeRequire(dir, mod);
-              def("require", req); def("module", mod); def("exports", mod.exports); def("__dirname", dir); def("__filename", CFG.entry);
+              def("require", req); def("__dirname", dir); def("__filename", CFG.entry);
+              // NW.js 화면에는 module·exports 가 없다 (있으면 UMD 라이브러리가 window 대신 module.exports 에 붙는다)
+              if (!NW) { def("module", mod); def("exports", mod.exports); }
               def("global", window); def("process", rendererProc); def("Buffer", Buf); def("setImmediate", setImm); def("clearImmediate", clearImm);
               if (why !== "hint") log("renderer nodeIntegration on (" + why + ")");
             } else if (!prefs.nodeIntegration && applied.node && why !== "hint") {
@@ -461,16 +489,53 @@ extension BowlScripts {
             if (prefs.preload && applied.preload !== prefs.preload) {
               if (applied.preload) compat("second preload " + prefs.preload, "");
               applied.preload = prefs.preload;
-              try { rendererLoader.load(prefs.preload, null); log("preload ran " + prefs.preload + " (" + why + ")"); }
+              rendererProc.sandboxed = !!prefs.sandbox; rendererProc.contextIsolated = prefs.isolation !== false;
+              try { (prefs.sandbox ? sandboxLoader : rendererLoader).load(prefs.preload, null); log("preload ran " + prefs.preload + " (" + why + (prefs.sandbox ? ", sandbox" : "") + ")"); }
               catch (e) { post({ event: "error", msg: "preload: " + String((e && e.stack) || e).slice(0, 800) }); }
             }
           }
 
-          window.close = () => { if (primary) primary.close(); else quitApp(); };
+          // ---- NW.js 창·nw.gui (NW 모드) ----
+          let nwGui = null;
+          if (NW) {
+            const W = PKG.window && typeof PKG.window === "object" ? PKG.window : {};
+            const w0 = Number(W.width) >= 100 ? Math.round(W.width) : 800, h0 = Number(W.height) >= 100 ? Math.round(W.height) : 600;
+            nwWin = { _cw: w0, _ch: h0, _fs: false, _windowed: [w0, h0] };
+            const nwResize = (w, h) => {
+              w = Math.round(Number(w)); h = Math.round(Number(h));
+              if (!(w > 0 && h > 0) || (w === nwWin._cw && h === nwWin._ch)) return;
+              nwWin._cw = w; nwWin._ch = h; if (!nwWin._fs) nwWin._windowed = [w, h];
+              reportSize(nwWin); later(() => win.emit("resize", w, h));
+            };
+            const nwFull = (on) => {
+              if (!!on === nwWin._fs) return;
+              nwWin._fs = !!on;
+              if (on) { nwWin._windowed = [nwWin._cw, nwWin._ch]; nwWin._cw = SCREEN.w; nwWin._ch = SCREEN.h; }
+              else [nwWin._cw, nwWin._ch] = nwWin._windowed;
+              reportSize(nwWin);
+              later(() => { win.emit(on ? "enter-fullscreen" : "restore"); win.emit("resize", nwWin._cw, nwWin._ch); });
+            };
+            nwGui = makeNwGui({
+              quit: quitApp, openExternal: (u) => native({ op: "open", url: String(u) }), compat: (what) => compat(what, ""),
+              dataPath: "/userData", startPath: "/app", manifest: PKG, size: () => [nwWin._cw, nwWin._ch],
+              resize: nwResize, fullscreen: nwFull, isFullscreen: () => nwWin._fs, zoom: (l) => setZoom(Math.pow(1.2, l)),
+              closeEmits: true, clipboard: true,
+            });
+            const win = nwGui.Window.get();
+            if (W.fullscreen || W.kiosk) nwFull(true);
+            reportSize(nwWin);
+            def("nw", nwGui);
+            rendererProc.mainModule = { filename: CFG.entry, id: ".", exports: {} };
+            mainProc.mainModule = rendererProc.mainModule;
+            window.close = () => win.close();
+            log("nw window " + w0 + "x" + h0 + (nwWin._fs ? " fullscreen" : "") + " background=" + (CFG.main || "-"));
+          } else {
+            window.close = () => { if (primary) primary.close(); else quitApp(); };
+          }
 
           // ---- 메인 실행 → ready ----
           if (CFG.addons && CFG.addons.length) log("native addons in game: " + CFG.addons.join(", "));
-          try {
+          if (CFG.main) try {
             const mainMod = { filename: CFG.main };
             mainRealm.main = mainMod; mainProc.mainModule = mainMod;
             mainLoader.load(CFG.main, null);
@@ -483,11 +548,11 @@ extension BowlScripts {
           try { app.emit("will-finish-launching"); app.emit("ready", {}, {}); } catch (e) { post({ event: "error", msg: "app ready: " + String((e && e.stack) || e).slice(0, 800) }); }
           resolveReady();
           // 창이 아직 없으면 가져올 때 읽어 둔 값으로 화면 쪽을 먼저 준비한다 (첫 <script> 보다 먼저)
-          applyRenderer({ nodeIntegration: CFG.nodeIntegration, preload: CFG.preload }, "hint");
+          applyRenderer({ nodeIntegration: CFG.nodeIntegration, preload: CFG.preload, sandbox: CFG.sandbox, isolation: CFG.isolation }, "hint");
           setTimeout(() => {
             mainSettled = true;
             for (const go of settledWaiters.splice(0)) go();
-            if (!primary) log("no BrowserWindow yet");
+            if (!primary && !NW) log("no BrowserWindow yet");
           }, 0);
 
           document.addEventListener("DOMContentLoaded", () => {

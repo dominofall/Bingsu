@@ -591,7 +591,7 @@ final class BrassBowlEngine: ObservableObject {
       def self.slot_file(name)
         n = name.to_s.strip
         ext = File.extname(FILE)
-        return FILE unless n =~ /\ABingsu-(quick|auto|state-\d\d)(\.[a-z0-9]+)\z/ && $2 == ext
+        return FILE unless n =~ /\ABingsu-(?:quick|auto(?:-\d\d)?|state-\d\d)(\.[a-z0-9]+)\z/ && $1 == ext
         File.join(File.dirname(FILE), n)
       end
 
@@ -878,10 +878,19 @@ final class BrassBowlEngine: ObservableObject {
         case k
         when "ess_new"
           data = SaveData.read_from_file(@file)
+          old = $scene
+          log("load before #{where}")
+          # v20+ 의 load_all_values 는 이미 불러온 값을 건너뛴다. 게임 중에는 모두 불러온 상태라 그대로면 아무것도 안 바뀐다
+          # (어나더 레드 2026-11-22: 불러오기 "ok" 인데 맵·좌표가 그대로). 타이틀로 돌아갈 때처럼 먼저 풀어 둔다 (설정 같은 시작값은 그대로)
+          SaveData.mark_values_as_unloaded if SaveData.respond_to?(:mark_values_as_unloaded)
           $game_temp = Game_Temp.new
           Game.load(data)
+          log("load after #{where}")
+          dispose_as_self(old)
         when "ess_old"
+          old = $scene
           load_old
+          dispose_as_self(old)
         when "ace"
           contents = nil
           File.open(@file, "rb") { |f| Marshal.load(f); contents = Marshal.load(f) }
@@ -910,6 +919,33 @@ final class BrassBowlEngine: ObservableObject {
           $game_map.update
           $scene = Scene_Map.new
         end
+      end
+
+      # 맵 화면에서 불러오면 새 Scene_Map 이 $scene 에 들어간 채로 예전 Scene_Map 이 정리(dispose)된다.
+      # Essentials v20+ 의 Spriteset_Map#dispose 는 $scene.map_renderer 를 쓰는데 새 장면에는 아직 없어
+      # NoMethodError 로 엔진이 끝났다 (어나더 레드, 2026-11-22). 예전 장면이 정리되는 동안만 $scene 을 그 장면으로 돌려 둔다
+      def self.dispose_as_self(old)
+        return unless defined?(Scene_Map) && old.is_a?(Scene_Map) && !old.equal?($scene)
+        class << old
+          def dispose
+            cur = $scene
+            $scene = self
+            super
+          ensure
+            $scene = cur
+          end
+        end
+      rescue StandardError
+      end
+
+      # 진단 로그용: 지금 장면·맵·주인공 자리
+      def self.where
+        m = $game_map.respond_to?(:map_id) ? $game_map.map_id : "?"
+        x = $game_player.respond_to?(:x) ? $game_player.x : "?"
+        y = $game_player.respond_to?(:y) ? $game_player.y : "?"
+        "map=#{m} xy=#{x},#{y}"
+      rescue Exception
+        "?"
       end
 
       # Essentials v16~18: pbSave 가 쓴 순서 그대로 읽고, 불러오기 화면의 "이어하기" 와 같은 순서로 맞춘다.
@@ -1353,6 +1389,9 @@ final class BrassBowlEngine: ObservableObject {
             if (try? Self.entryScript.write(to: Self.entryScriptFile, atomically: true, encoding: .utf8)) != nil {
                 scripts.append(Self.entryScriptFile.path)
             }
+            if (try? Self.spriteGuardScript.write(to: Self.spriteGuardScriptFile, atomically: true, encoding: .utf8)) != nil {
+                scripts.append(Self.spriteGuardScriptFile.path)
+            }
             // 빠른 저장/불러오기 (빌드 49). 지난 실행이 남긴 요청·답은 지운다
             try? FileManager.default.removeItem(at: Self.scoopRequestFile)
             try? FileManager.default.removeItem(at: Self.scoopResultFile)
@@ -1660,6 +1699,75 @@ final class BrassBowlEngine: ObservableObject {
       def update(*a)
         BingsuSfx.install unless BingsuSfx.ready
         bingsu_sfx_gupdate(*a)
+      end
+    end
+    """#
+
+    // MARK: 캐릭터 그림 좌표 지키기 (2026-11-22)
+
+    private static let spriteGuardScriptFile = FileManager.default.temporaryDirectory.appendingPathComponent("bingsu-sprite-guard.rb")
+    /// 캐릭터 그림 좌표가 C int 를 넘으면 `Sprite#y=` 가 RangeError 를 내고 엔진이 끝난다.
+    /// 어나더 레드(Essentials v21 + Following Pokemon EX)에서 상록시티에서 앱을 떠날 때 자동 저장 직후 따라오는 포켓몬이 −22억~−185억으로
+    /// (2026-11-22 iPhone 16, 두 번). 원인을 찾을 때까지: 그 그림만 화면 밖으로 치우고 게임은 계속, 처음 몇 번은 캐릭터·맵 상태를 기록한다.
+    /// Sprite_Character 는 게임 스크립트에 있어 이 파일보다 늦게 생기므로 첫 화면 갱신부터 찾아 한 번 건다. Ruby 1.8 문법 안에서만
+    private static let spriteGuardScript = #"""
+    # 빙수: 캐릭터 그림 좌표 지키기 (BrassBowlEngine.spriteGuardScript)
+    module BingsuSpriteGuard
+      @ready = false
+      @tries = 0
+      @logged = 0
+      class << self
+        attr_reader :ready
+        def install
+          @tries += 1
+          @ready = true if @tries > 600
+          return unless defined?(Sprite_Character) && Sprite_Character.method_defined?(:update)
+          @ready = true
+          Sprite_Character.class_eval do
+            alias_method :bingsu_guard_update, :update
+            def update(*a)
+              bingsu_guard_update(*a)
+            rescue RangeError => e
+              BingsuSpriteGuard.report(self, e)
+              begin
+                self.x = -4096
+                self.y = -4096
+              rescue StandardError
+              end
+            end
+          end
+        rescue StandardError
+          @ready = true
+        end
+        def num(o, m)
+          o.respond_to?(m) ? o.send(m).to_i.to_s : "?"
+        rescue StandardError
+          "!"
+        end
+        def report(spr, e)
+          return if @logged >= 5
+          @logged += 1
+          c = spr.instance_variable_get(:@character)
+          s = "sprite guard #{e.message}"
+          if c
+            m = c.respond_to?(:map) ? c.map : nil
+            s += " char=#{c.class}:#{num(c, :id)} xy=#{num(c, :x)},#{num(c, :y)} real=#{num(c, :real_x)},#{num(c, :real_y)}"
+            s += " jump=#{c.respond_to?(:jumping?) ? c.jumping? : '?'} yoff=#{num(c, :y_offset)}"
+            s += " map=#{num(m, :map_id)} disp=#{num(m, :display_x)},#{num(m, :display_y)}" if m
+          end
+          s += " gmap=#{num($game_map, :map_id)} gdisp=#{num($game_map, :display_x)},#{num($game_map, :display_y)}" if $game_map
+          s += " player=#{num($game_player, :x)},#{num($game_player, :y)}" if $game_player
+          System.puts("[bingsu] " + s) if defined?(System) && System.respond_to?(:puts)
+        rescue StandardError
+        end
+      end
+    end
+
+    class << Graphics
+      alias_method :bingsu_guard_gupdate, :update
+      def update(*a)
+        BingsuSpriteGuard.install unless BingsuSpriteGuard.ready
+        bingsu_guard_gupdate(*a)
       end
     end
     """#

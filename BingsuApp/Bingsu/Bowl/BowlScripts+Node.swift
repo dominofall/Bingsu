@@ -159,7 +159,12 @@ extension BowlScripts {
           else body = String(data);
           const { status, x } = sx("PUT", p, { body });
           writes.count++;
-          if (status < 200 || status >= 300) { log("write failed " + status + " " + p); throw fsErr(codeOf(status, x), "open", p); }
+          if (status < 200 || status >= 300) {
+            log("write failed " + status + " " + p);
+            // 저장 폴더 밖 쓰기(게임 폴더 옆 save/ 등): 호환 보고서에 남긴다 (경로는 넣지 않음)
+            if (status === 403) compat("fs write outside save folder", "");
+            throw fsErr(codeOf(status, x), "open", p);
+          }
         },
         appendFileSync: (p, data, opt) => {
           let old = ""; try { old = fs.readFileSync(p, "utf8"); } catch (e) {}
@@ -409,6 +414,8 @@ extension BowlScripts {
             const n = String(name);
             const core = n.replace(/^node:/, "");
             if (Object.prototype.hasOwnProperty.call(realm.builtins, core)) return realm.builtins[core]();
+            // Electron sandbox 의 preload: 정해진 내장 모듈만 (파일·상대 경로도 안 됨)
+            if (realm.builtinsOnly) { compat("require('" + core + "') in sandbox", from); throw notFound(n, from); }
             if (CORE.has(core) || n.startsWith("node:")) { compat("require('" + core + "')", from); throw notFound(n, from); }
             let file;
             try { file = resolve(n, dir, from); } catch (e) { compat("require('" + n + "')", from); throw e; }

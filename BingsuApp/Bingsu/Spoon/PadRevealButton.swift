@@ -72,3 +72,36 @@ struct PadRevealButton: View {
         }
     }
 }
+
+/// 게임이 글자를 받는 동안(이름 입력 등) 가상 패드 화면에서 게임 키보드로 바로 넘어가는 단추 (사용자 2026-11-22).
+/// 키보드에서 🎮 로 패드로 내려온 뒤 다시 키보드를 부를 길이 일시정지 화면밖에 없었다.
+/// 화면 위 구석, 눈송이 단추의 반대편. 안전 영역 안에 둔다 (눈송이는 안전 영역 밖 구석)
+struct KeyboardSwitchButton: View {
+    /// 왼쪽 위에 둘지
+    let leading: Bool
+    let action: () -> Void
+
+    var body: some View {
+        VStack {
+            HStack {
+                if !leading { Spacer() }
+                Button(action: action) {
+                    Label("키보드", systemImage: "keyboard")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(.black.opacity(0.5), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("게임 키보드로 바꾸기")
+                if leading { Spacer() }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            Spacer()
+        }
+        .transition(.opacity)
+    }
+}

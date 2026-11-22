@@ -25,6 +25,13 @@ struct BowlContainerView: View {
     /// 프레임 제한이 "자동"이면 기기가 뜨거워질 때 30 으로 낮춘다
     @State private var autoFps: Bool
     @State private var heatCapped = false
+    /// 발열 사다리 (빌드 53, Thermometer/HeatLadder.swift): 자동인 프레임·화질을 열 상태로 한 단계씩
+    @State private var ladder: HeatLadder
+    /// 발열로 내린 지금 화질 (nil = 처음 화질)
+    @State private var heatQuality: Quality?
+    @State private var heatToastShown = false
+    /// 디버그 가짜 열 상태 (BINGSU_FAKE_HEAT)
+    @State private var fakeThermal: ProcessInfo.ThermalState?
     @State private var longSpoon: LongSpoon?
     @State private var teaSpoon: TeaSpoon?   // 애플워치 (Spoon/TeaSpoon.swift)
     @State private var toast: String?
@@ -99,6 +106,7 @@ struct BowlContainerView: View {
         return p
     }
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var posture = PostureWatch.shared
 
     private var freezer: Freezer { Freezer(dish: dish) }
 
@@ -109,14 +117,18 @@ struct BowlContainerView: View {
         quality = q
         _baseFpsCap = State(initialValue: prefs.baseFpsCap(for: dish))
         _autoFps = State(initialValue: prefs.fpsLimit == nil)
+        _ladder = State(initialValue: Self.makeLadder(dish, prefs: prefs, quality: q))
         let rec = PerfRecorder(dishID: dish.id, title: dish.title, quality: q)
         rec.fpsCap = prefs.baseFpsCap(for: dish)
         _recorder = StateObject(wrappedValue: rec)
         _stateList = StateObject(wrappedValue: ScoopList(dish: dish))
         // 빙수 매핑이 있는 게임은 가상 패드를 기본 표시, 자체 터치 UI 만 있는 웹 게임은 숨김
         _showSpoon = State(initialValue: !dish.isRemote || CutlerySet.forDish(dish).transport == .gamepad || !CutlerySet.forDish(dish).keys.isEmpty)
-        // 탭으로 하는 팥빙수 게임은 패드를 처음부터 숨긴다 (일시정지 화면에서 켤 수 있음). 이 게임 설정의 "조작 방식"이 판별보다 먼저
-        if prefs.effectiveInputStyle(dish) == .pointer { _showSpoon = State(initialValue: false) }
+        // 탭으로 하는 팥빙수 게임은 패드를 처음부터 숨긴다 (일시정지 화면에서 켤 수 있음). 이 게임 설정의 "조작 방식"이 판별보다 먼저.
+        // 보정 파일이 "both"(터치 + 패드)면 사용자가 조작 방식을 고르지 않은 동안 패드도 보인다
+        if prefs.effectiveInputStyle(dish) == .pointer {
+            _showSpoon = State(initialValue: prefs.inputStyle == nil && SyrupShelf.forDish(dish).inputStyle == .both)
+        }
     }
 
     var body: some View {
@@ -211,6 +223,8 @@ struct BowlContainerView: View {
             // 눈송이(일시정지) 버튼: 설정에 따라 구석(안전 영역 밖) 또는 패드 안. 구석은 패드가 안전 영역 안에만 놓여 안 겹친다.
             if !showMenu && !showEditor { menuButton }
             if showMenu { pauseBoard.zIndex(2) }
+            // iPhone Duo 어긋남: 게임은 일시정지 화면으로 멈추고 그 위에 안내 (PostureWatch)
+            if posture.notice { PostureNotice { posture.continueAnyway(); closePause() }.zIndex(4) }
             if showEditor {
                 SpoonLayoutEditor(prefs: padPrefs, backdrop: .game, target: dish.title,
                                   save: { k, a in setPadHere(padPrefs.withLayout(k, a)) },
@@ -250,9 +264,11 @@ struct BowlContainerView: View {
             showReturnToast()
         }
         .onChange(of: webView) { _, wv in spoon.webView = wv; keyStrip.webView = wv }
+        .onChange(of: posture.notice) { _, on in if on { showEditor = false; openPause() } }
         .onChange(of: visible) { _, v in
             if !v && showMenu { closePause(resume: false) }
             if !v { showEditor = false }
+            lockSyrupOrientation(v)
             longSpoon?.enabled = v
             teaSpoon?.enabled = v
             TeaSpoonLink.shared.setContext(game: dish.title, state: v ? .playing : .home)
@@ -264,6 +280,7 @@ struct BowlContainerView: View {
         .onAppear {
             // 게임 중에는 화면이 저절로 꺼지지 않게. 워치·실제 컨트롤러·iPhone 컨트롤러로 하면 iPhone 을 안 건드려 "입력 없음"으로 꺼졌다 (2026-11-10 피드백)
             UIApplication.shared.isIdleTimerDisabled = true
+            lockSyrupOrientation(visible)
             if scoopShown {
                 for (t, step) in Scoop.debugPlan() { DispatchQueue.main.asyncAfter(deadline: .now() + t) { debugScoop(step) } }
             }
@@ -293,7 +310,9 @@ struct BowlContainerView: View {
             // 디버그: BINGSU_LAYOUT=1 이면 3초 뒤 배치 편집기를 연다
             if DevEnv["BINGSU_LAYOUT"] == "1" { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { editLayout() } }
             thermometer.onSample = { [weak recorder] t in
-                recorder?.ingest(fps: t.fps, p95: t.frameP95ms, stutters: t.lastStutters, memoryMB: t.memoryMB, thermal: t.thermal)
+                let th = fakeThermal ?? t.thermal
+                recorder?.ingest(fps: t.fps, p95: t.frameP95ms, stutters: t.lastStutters, memoryMB: t.memoryMB, thermal: th)
+                coolDown(th)   // 사다리는 머문 시간으로 움직이므로 샘플마다 본다
             }
             recorder.onBenchmark = { b in
                 showToast("이 기기 권장 설정: \(b.quality.label) · 평균 \(Int(b.avgFps.rounded()))fps")
@@ -301,10 +320,16 @@ struct BowlContainerView: View {
             recorder.setActive(visible)
             // iCloud 에서 다른 기기 저장을 내려받아 열었으면 한 번 알린다
             if let t = Igloo.shared.takeToast(dish.id) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showToast(t) } }
-            // 디버그: BINGSU_FAKE_HEAT=<초> 면 그만큼 뒤에 열 상태 serious, 두 배 뒤에 nominal 을 흉내 낸다 (자동 프레임 제한 검증용)
-            if let s = DevEnv["BINGSU_FAKE_HEAT"].flatMap(Double.init) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + s) { coolDown(.serious) }
-                DispatchQueue.main.asyncAfter(deadline: .now() + s * 2) { coolDown(.nominal) }
+            // 디버그: BINGSU_FAKE_HEAT=<초> 면 그만큼 뒤에 serious, 두 배 뒤에 nominal. "fair@5,nominal@80" 처럼 순서도 (HeatLadder.swift FakeHeat).
+            // 온도계 대신 이 값이 사다리·성능 기록에 들어간다. BINGSU_HEAT_FAST=<배> 면 사다리의 1분·3분을 그만큼 줄인다
+            for (t, st) in FakeHeat.plan(DevEnv["BINGSU_FAKE_HEAT"]) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+                    NSLog("[Bowl] fake thermal \(st.rawValue)")
+                    fakeThermal = st; recorder.thermalChanged(st); coolDown(st)
+                }
+            }
+            if let k = DevEnv["BINGSU_HEAT_FAST"].flatMap(Double.init), k > 1 {
+                ladder.warmAfter /= k; ladder.coolAfter /= k
             }
             // 디버그: BINGSU_CLOSE_AFTER=<초> 면 그만큼 뒤에 "게임 종료" (동기화 업로드 검증용)
             if let s = DevEnv["BINGSU_CLOSE_AFTER"].flatMap(Double.init) {
@@ -313,6 +338,7 @@ struct BowlContainerView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            lockSyrupOrientation(false)
             HardKeys.shared.detach(spoon: spoon)
             recorder.setActive(false)
             // 게임 종료(또는 다른 게임으로 바꿈): 마지막 스냅샷이 파일에 닿은 뒤 iCloud 로 올린다
@@ -320,6 +346,7 @@ struct BowlContainerView: View {
             Igloo.shared.afterPlay(dish, stillRunning: false)
         }
         .onReceive(thermometer.$thermal) { t in
+            guard fakeThermal == nil else { return }
             recorder.thermalChanged(t)
             coolDown(t)
         }
@@ -371,7 +398,15 @@ struct BowlContainerView: View {
     private var keyStripShown: Bool {
         keyStripOn && !padShown && (!hardwareKeyboard || DevEnv["BINGSU_KEYSTRIP"] == "1")
     }
-    private var stripKeys: [String] { StrawKeys.pick(dish.electron?.keys) }
+    /// 키 줄의 키: 보정 파일(Syrup)의 keyStrip → 판별한 키
+    private var stripKeys: [String] { SyrupShelf.forDish(dish).keyStrip ?? StrawKeys.pick(dish.electron?.keys) }
+
+    /// 보정 파일의 화면 방향 (빌드 53): 게임이 보일 때만 잠그고 홈·종료 때 푼다. 사용자가 고르는 방향 설정은 없다
+    private func lockSyrupOrientation(_ on: Bool) {
+        guard let o = SyrupShelf.forDish(dish).orientation, o != .auto else { return }
+        AppDelegate.lockOrientation(on ? (o == .landscape ? .landscape : .portrait) : nil)
+        NSLog("[Bowl] syrup orientation \(on ? o.rawValue : "unlock")")
+    }
 
     private func keyStripPlace(_ size: CGSize, game: CGRect) -> KeyStripPlace.Output {
         let ins = Self.windowInsets(), inset = Self.cornerInset()
@@ -389,22 +424,40 @@ struct BowlContainerView: View {
                       spoon.cutlery.transport == .gamepad ? "gamepad" : "keyboard")
     }
 
-    /// 열 상태에 따라 프레임 제한을 바꾼다. 자동이고 처음부터 제한이 없던 게임만:
-    /// serious 이상이면 30 으로, nominal 로 식으면 원래대로 (fair 에서는 그대로 둬 오르내림 반복을 막음).
+    /// 발열 사다리의 단계: 프레임(자동이고 처음부터 제한 없음) → 해상도(화질 자동이고 더 낮출 수 있음). 명세 IMPLEMENTATION-web3.md §5-3
+    private static func makeLadder(_ dish: Dish, prefs: DishPrefs, quality: Quality) -> HeatLadder {
+        var steps: [HeatLadder.Step] = []
+        if prefs.fpsLimit == nil, prefs.baseFpsCap(for: dish) == nil { steps.append(.fps) }
+        if prefs.quality == nil, let lower = quality.lower,
+           GlassBowl.renderScale(dish, lower) != GlassBowl.renderScale(dish, quality) { steps.append(.resolution) }
+        return HeatLadder(steps: steps)
+    }
+
+    /// 열 상태에 따라 한 단계씩 (HeatLadder): fair 이상 1분 → 내림, serious 이상이면 프레임은 바로 30, nominal 3분 → 한 단계 되돌림.
+    /// 사용자가 프레임·화질을 고른 게임은 그 단계가 없다. 내릴 때 토스트는 이번 실행에서 처음 한 번만, 되돌릴 때는 없음
     private func coolDown(_ t: ProcessInfo.ThermalState) {
         thermometer.fpsTarget = Double(currentFpsCap ?? 60)
-        guard autoFps, baseFpsCap == nil else { return }
-        if !heatCapped, t.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
-            heatCapped = true
-            applyFpsCap(30)
-            NSLog("[Bowl] fps heat cap 30 (thermal=\(t.rawValue))")
-            showToast("기기가 뜨거워져 초당 30프레임으로 낮췄어요")
-        } else if heatCapped, t == .nominal {
-            heatCapped = false
-            applyFpsCap(nil)
-            NSLog("[Bowl] fps heat cap off")
-            showToast("기기가 식어서 원래 프레임으로 돌렸어요")
+        guard let change = ladder.update(thermal: t.rawValue, now: Date()) else { return }
+        NSLog("[Bowl] heat \(change) thermal=\(t.rawValue) level=\(ladder.level)/\(ladder.steps.count)")
+        switch change {
+        case .down(let step):
+            recorder.noteHeatStep()
+            if step == .fps { heatCapped = true; applyFpsCap(30) } else { setHeatQuality((heatQuality ?? quality).lower) }
+            if !heatToastShown {
+                heatToastShown = true
+                showToast(t.rawValue >= ProcessInfo.ThermalState.serious.rawValue && step == .fps
+                          ? "기기가 뜨거워져 초당 30프레임으로 낮췄어요" : "기기가 따뜻해져 화질을 조금 낮췄어요")
+            }
+        case .up(let step):
+            if step == .fps { heatCapped = false; applyFpsCap(baseFpsCap) } else { setHeatQuality(nil) }
         }
+    }
+
+    /// 발열로 바꾼 화질을 페이지에 알린다 (devicePixelRatio 를 다시 읽는 게임만 바로 따라온다)
+    private func setHeatQuality(_ q: Quality?) {
+        heatQuality = q
+        let v = GlassBowl.renderScale(dish, q ?? quality) ?? 0
+        webView?.evaluateJavaScript("window.__bingsu && __bingsu.setRenderScale && __bingsu.setRenderScale(\(v))", completionHandler: nil)
     }
 
     private var currentFpsCap: Int? { heatCapped ? 30 : baseFpsCap }
@@ -427,8 +480,9 @@ struct BowlContainerView: View {
             }),
             keyStrip: dish.isRedBean ? Binding(get: { keyStripOn }, set: { on in prefsStore.update(dish.id) { $0.keyStrip = on } }) : nil,
             controllerNames: LongSpoon.connectedNames(),
-            fpsLimit: Binding(get: { prefsStore.prefs(for: dish.id).fpsLimit }, set: setFpsLimit),
-            quality: Binding(get: { prefsStore.prefs(for: dish.id).quality }, set: { q in prefsStore.update(dish.id) { $0.quality = q } }),
+            fpsLimit: SyrupShelf.forDish(dish).hides("fps") ? nil : Binding(get: { prefsStore.prefs(for: dish.id).fpsLimit }, set: setFpsLimit),
+            quality: SyrupShelf.forDish(dish).hides("quality") ? nil
+                : Binding(get: { prefsStore.prefs(for: dish.id).quality }, set: { q in prefsStore.update(dish.id) { $0.quality = q } }),
             musicRate: dish.knownWeb == .pokerogue ? Binding(get: { prefsStore.prefs(for: dish.id).musicRate }, set: setMusicRate) : nil,
             runningQuality: quality, showHUD: $showHUD,
             onResume: { closePause() },
@@ -515,7 +569,12 @@ struct BowlContainerView: View {
         autoFps = v == nil
         heatCapped = false
         applyFpsCap(baseFpsCap)
-        coolDown(thermometer.thermal)
+        // 사용자가 고르면 사다리를 처음부터 (고른 프레임은 건드리지 않는다). 발열로 내린 화질은 되돌린다
+        if heatQuality != nil { setHeatQuality(nil) }
+        let fast = ladder.warmAfter
+        ladder = Self.makeLadder(dish, prefs: prefsStore.prefs(for: dish.id), quality: quality)
+        if fast < 60 { ladder.warmAfter = fast; ladder.coolAfter = fast * 3 }
+        coolDown(fakeThermal ?? thermometer.thermal)
     }
 
     /// 일시정지 화면의 컨트롤러 조작: 위·아래 초점 이동, 왼·오른쪽 값 바꾸기, A 고르기, B·메뉴·홈 계속하기
@@ -603,7 +662,8 @@ struct BowlContainerView: View {
         if prefsStore.prefs(for: dish.id).pad != nil { out.append(.applyAll) }
         out += [.volume] + (dish.knownWeb == .pokerogue ? [.musicRate] : []) + [.mixAudio, .rumble]
         if Rumble.shared.enabled { out += [.rumbleStrength, .btSafe] }
-        out += [.fps, .quality, .hud]
+        let syrup = SyrupShelf.forDish(dish)
+        out += (syrup.hides("fps") ? [] : [.fps]) + (syrup.hides("quality") ? [] : [.quality]) + [.hud]
         if KeyCapture.anyInputConnected { out.append(.keyMap) }
         out.append(.more)
         return out
@@ -679,9 +739,8 @@ struct BowlContainerView: View {
         // 눈송이 줄 아래 ~ 패드 윗줄(패드가 없으면 화면 아래) 사이 가운데 (GameFrame 규칙). 눈송이가 패드 안에 있으면 그 줄은 비워 두지 않는다
         let band = orbInPad ? 8 : chrome
         let ins = UIEdgeInsets(top: top, left: margin, bottom: margin, right: margin)
-        let area = GameFrame.portraitArea(size: CGSize(width: W, height: H), insets: ins, band: band,
-                                          padTop: padShown ? (padTop ?? H) : nil)
-        return GameFrame.fit(aspect: aspect, in: area)
+        return GameFrame.portraitFit(aspect: aspect, size: CGSize(width: W, height: H), insets: ins, band: band,
+                                     padTop: padShown ? (padTop ?? H) : nil)
     }
 
     /// 가로 화면의 16:9 게임 자리: 높이를 채우고, 양옆 여백이 눈송이 줄보다 좁으면 위에 눈송이 줄을 비워 둔다.
@@ -790,19 +849,21 @@ struct BowlContainerView: View {
     /// 자동 저장 칸에 조용히 저장 (알림 없음). 게임이 멈춘 채여도 된다. 바쁘면 30초 뒤 다시
     private func autoSave(_ why: String) {
         guard Scoop.autoOn, scoopShown, let wv = webView, !scoopRunning,
-              why != "home" || Date().timeIntervalSince(lastAutoTry) > 20 else { return }
+              why != "home" || Date().timeIntervalSince(lastAutoTry) > 20,
+              let slot = Scoop.autoSlot(dish) else { return }
         lastAutoTry = Date()
         scoopRunning = true
         let dish = dish
         wv.takeSnapshot(with: nil) { img, _ in
-            wv.callAsyncJavaScript(Scoop.mvmzScript, arguments: ["op": "save", "name": Scoop.baseName(dish, .auto)], in: nil, in: .page) { result in
+            wv.callAsyncJavaScript(Scoop.mvmzScript, arguments: ["op": "save", "name": Scoop.baseName(dish, slot)], in: nil, in: .page) { result in
                 scoopRunning = false
                 let answer = ((try? result.get()) as? String) ?? "error"
-                NSLog("[Bowl] auto save (\(why)) → \(answer)")
+                NSLog("[Bowl] auto save (\(why)) \(slot.tag) → \(answer)")
                 let o = Scoop.parse(answer)
                 if o == .unsupported { scoopUnsupported = true }
                 if o == .ok {
-                    ScoopShelf.keep(img, dish, .auto)
+                    ScoopShelf.keep(img, dish, slot)
+                    Scoop.pruneAutos(dish)
                     packSaveFiles()
                     Igloo.shared.afterPlay(dish, stillRunning: true)
                     refreshSaves()
@@ -837,8 +898,9 @@ struct BowlContainerView: View {
 
     /// 저장: 바로 비어 있는 새 칸에 (빌드 50). 칸이 다 찼으면 알린다
     private func saveNew() {
-        guard let slot = Scoop.freeState(dish) else {
-            showToast("저장 칸이 다 찼어요. 불러오기에서 지우거나 덮어써 주세요", tone: .fail)
+        // 30칸이 다 찼으면 즐겨찾기가 아닌 가장 오래된 칸에
+        guard let slot = Scoop.slotForNew(dish) else {
+            showToast("저장 칸 \(Scoop.maxStates)개가 모두 즐겨찾기예요. 불러오기에서 즐겨찾기를 빼 주세요", tone: .fail)
             return
         }
         quick(.save, slot)

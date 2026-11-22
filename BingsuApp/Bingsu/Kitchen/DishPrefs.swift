@@ -127,10 +127,15 @@ struct DishPrefs: Codable, Equatable {
     /// 게임 자신의 주소에서 온 요청만 기억한다. 게임 안의 다른 사이트 창이 요청하면 늘 묻고 기억하지 않는다
     var media: [String: Bool]?
 
-    /// 실제로 쓸 조작 방식: 직접 고른 값 → 판별 값. 새 모양 Electron 게임이 아니면 nil
+    /// 실제로 쓸 조작 방식: 직접 고른 값 → 보정 파일(Syrup, both = 터치) → 판별 값. 새 모양 Electron·NW.js 게임이 아니면 nil
     func effectiveInputStyle(_ dish: Dish) -> ElectronInfo.InputStyle? {
         guard dish.isRedBean, let found = dish.electron?.inputStyle else { return nil }
-        return inputStyle.flatMap(ElectronInfo.InputStyle.init(rawValue:)) ?? found
+        if let mine = inputStyle.flatMap(ElectronInfo.InputStyle.init(rawValue:)) { return mine }
+        switch SyrupShelf.forDish(dish).inputStyle {
+        case .pad?: return .pad
+        case .pointer?, .both?: return .pointer
+        case nil: return found
+        }
     }
 
     /// 실제로 쓸 화질: 직접 고른 값 → 벤치마크 권장 → 높음
@@ -163,8 +168,11 @@ enum FpsLimit: String, Codable, CaseIterable {
     var label: String {
         switch self { case .fps60: return "초당 60 (제한 없음)"; case .fps30: return "초당 30" }
     }
-    /// 자동일 때 게임 기본값: 턴제라 30 으로 충분한 게임만 처음부터 30
-    static func autoCap(for dish: Dish) -> Int? { dish.knownWeb == .pokerogue ? 30 : nil }
+    /// 자동일 때 게임 기본값: 턴제라 30 으로 충분한 게임만 처음부터 30. 보정 파일(Syrup)의 fpsCap 이 있으면 그것 (30 → 30, 60 → 제한 없음)
+    static func autoCap(for dish: Dish) -> Int? {
+        if let c = SyrupShelf.forDish(dish).fpsCap { return c >= 60 ? nil : c }
+        return dish.knownWeb == .pokerogue ? 30 : nil
+    }
 }
 
 /// 게임별 설정 저장소. `Documents/Prefs/<dish.id>.json`, 표지는 `Documents/Covers/`.

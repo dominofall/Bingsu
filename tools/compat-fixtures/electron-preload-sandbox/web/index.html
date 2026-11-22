@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>빙수 시험 샌드박스</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1d3a2b; color: #fff; font: 20px/1.45 -apple-system, sans-serif; }
+  #box { padding: 22px; } .ok { color: #8f8; } .fail { color: #f88; }
+</style>
+</head>
+<body>
+<div id="box"><h2 style="margin:0 0 8px">빙수 시험 샌드박스</h2><div id="log"></div></div>
+<script>
+  const lines = [];
+  const check = (name, ok, extra) => {
+    lines.push('<div class="' + (ok ? 'ok' : 'fail') + '">' + (ok ? 'OK ' : 'FAIL ') + name + (extra ? ' · ' + extra : '') + '</div>');
+    console.warn('[fixture] ' + (ok ? 'OK ' : 'FAIL ') + name + (extra ? ' ' + extra : ''));
+    document.getElementById('log').innerHTML = lines.join('');
+  };
+  check('window.api', !!window.api);
+  for (const [name, ok] of window.api.preloadResults) check('preload ' + name, ok);
+  check('no node in page', typeof require === 'undefined' && typeof process === 'undefined');
+  const r = window.api.hello('page');
+  check('sendSync', r && r.hi === 'page' && r.n === 42, JSON.stringify(r));
+  const len = window.api.saveSync({ t: Date.now(), k: '빙수' });
+  check('sendSync write', len > 10, 'bytes=' + len);
+  window.api.post({ a: 1, b: [2, 3] });
+  setTimeout(() => window.api.posted().then((m) => check('postMessage', m && m.a === 1 && m.b.length === 2, JSON.stringify(m))), 200);
+  setTimeout(() => check('layout 960x600 (zoom 1.25)', innerWidth === 960 && innerHeight === 600, innerWidth + 'x' + innerHeight), 1500);
+</script>
+</body>
+</html>

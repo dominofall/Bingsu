@@ -6,7 +6,7 @@ enum BowlScripts {
     /// 문서 시작 전: 냉동실 복원 + 공용 브리지
     /// `freezer == false`(원격 웹 게임)면 localStorage 를 읽지도, 파일로 보내지도 않는다 — 로그인 토큰이 파일로 새는 것을 막기 위해.
     static func atDocumentStart(restore: Freezer.Snapshot?, keyPrefix: String, freezer: Bool, desktopSpoof: Bool,
-                                renderScale: Double? = nil, fpsCap: Int? = nil, volume: Double = 1, keysToDocument: Bool = false) -> String {
+                                renderScale: Double? = nil, pixel: Bool = false, fpsCap: Int? = nil, volume: Double = 1, keysToDocument: Bool = false) -> String {
         let restoreJSON: String
         if let restore, let data = try? JSONSerialization.data(withJSONObject: ["at": restore.savedAt, "data": restore.entries] as [String: Any]),
            let s = String(data: data, encoding: .utf8) {
@@ -39,10 +39,44 @@ enum BowlScripts {
 
           const post = (name, body) => { try { window.webkit.messageHandlers[name].postMessage(body); } catch (e) {} };
 
-          // 화질 "낮음": 게임(Phaser·Three.js)이 캔버스 해상도를 정하기 전에 devicePixelRatio 를 덮어쓴다
-          const RENDER_SCALE = \(renderScale.map { String($0) } ?? "null");
-          if (RENDER_SCALE) try { Object.defineProperty(window, "devicePixelRatio", { configurable: true, get: () => RENDER_SCALE }); } catch (e) {}
-          post("bowl", { event: "dpr", msg: String(window.devicePixelRatio) });
+          // 화질 보통·낮음(빌드 53: 2배·1.5배 상한): 게임(Phaser·Three.js)이 캔버스 해상도를 정하기 전에 devicePixelRatio 를 덮어쓴다.
+          // 발열로 실행 중에 바꿀 수 있게(setRenderScale) 늘 게터를 둔다. 값이 없으면 기기 값 그대로.
+          // 도트 게임(캔버스가 image-rendering: pixelated 등)은 정수 배율로 내려 도트가 고르게 커지게 한다
+          let RENDER_SCALE = \(renderScale.map { String($0) } ?? "null"), PIXEL = \(pixel ? "true" : "false");
+          const dprDesc = (() => { let o = window; while (o) { const d = Object.getOwnPropertyDescriptor(o, "devicePixelRatio"); if (d) return d; o = Object.getPrototypeOf(o); } return null; })();
+          const realDpr = () => { try { return dprDesc && dprDesc.get ? dprDesc.get.call(window) : (dprDesc ? dprDesc.value : 1); } catch (e) { return 1; } };
+          const dprNow = () => { if (!RENDER_SCALE) return realDpr(); return PIXEL ? Math.max(1, Math.floor(RENDER_SCALE)) : RENDER_SCALE; };
+          try { Object.defineProperty(window, "devicePixelRatio", { configurable: true, get: dprNow }); } catch (e) {}
+          post("bowl", { event: "dpr", msg: String(window.devicePixelRatio) + " real=" + realDpr() + (PIXEL ? " pixel" : "") });
+          const setRenderScale = (v) => {
+            const n = Number(v); const next = Number.isFinite(n) && n >= 0.5 && n < realDpr() - 0.001 ? n : null;
+            if (next === RENDER_SCALE) return;
+            RENDER_SCALE = next;
+            post("bowl", { event: "dpr", msg: "set " + window.devicePixelRatio + (PIXEL ? " pixel" : "") });
+            // devicePixelRatio 를 resize 때 다시 읽는 게임만 따라온다 (처음에만 읽는 게임은 다음 실행부터)
+            try { window.dispatchEvent(new Event("resize")); } catch (e) {}
+          };
+          // 캔버스 살피기: 도트 게임이면 정수 배율로, 게임이 정한 해상도가 화면보다 훨씬 작은 캔버스는 기록만 (배율을 읽지 않으니 효과 없음)
+          const scanCanvas = (why) => {
+            try {
+              const out = []; let main = null, area = 0;
+              for (const c of Array.from(document.getElementsByTagName("canvas")).slice(0, 4)) {
+                if (!c.clientWidth || !c.width) continue;
+                const r = getComputedStyle(c).imageRendering || "";
+                const px = /pixelated|crisp-edges|optimize-contrast|optimizespeed/i.test(r);
+                const fixed = c.width * 1.5 <= c.clientWidth * realDpr();
+                out.push(c.width + "x" + c.height + "/css " + c.clientWidth + "x" + c.clientHeight + (px ? " pixelated" : "") + (fixed ? " fixed" : ""));
+                if (c.clientWidth * c.clientHeight > area) { area = c.clientWidth * c.clientHeight; main = px; }
+              }
+              // 가장 큰 캔버스(게임 화면)가 도트면 도트 게임
+              if (main && !PIXEL) {
+                PIXEL = true;
+                if (RENDER_SCALE && Math.floor(RENDER_SCALE) !== RENDER_SCALE) { try { window.dispatchEvent(new Event("resize")); } catch (e) {} }
+              }
+              if (out.length) post("bowl", { event: "dpr", msg: why + " dpr=" + window.devicePixelRatio + " canvas " + out.join(", ") });
+            } catch (e) {}
+          };
+          window.addEventListener("load", () => { setTimeout(() => scanCanvas("load"), 1500); setTimeout(() => scanCanvas("later"), 8000); });
 
           // 일시정지: rAF 콜백을 묶어 두고, 오디오 컨텍스트를 suspend 한다 (홈으로 나갔을 때)
           let PAUSED = false, resumedGap = false; const pendingRAF = []; const contexts = new Set();
@@ -294,7 +328,7 @@ enum BowlScripts {
               target.dispatchEvent(ev);
               if (down && window.__bingsuKeyDebug) post("bowl", { event: "key", msg: code + " keyCode=" + ev.keyCode + " prevented=" + ev.defaultPrevented + " target=" + (target === window ? "window" : target === document ? "document" : target.tagName) });
             },
-            flush, pause, resume, kickAudio, restartAudio, setFpsCap, setVolume,
+            flush, pause, resume, kickAudio, restartAudio, setFpsCap, setVolume, setRenderScale,
           };
           post("bowl", { event: "ready", msg: "restore=" + restored });
         })();

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>빙수 시험 발열</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #20182e; color: #fff; font: 22px/1.45 -apple-system, sans-serif; overflow: hidden; }
+  #info { position: absolute; left: 24px; top: 18px; white-space: pre; font: 20px/1.5 ui-monospace, Menlo, monospace; }
+  /* 배율을 따라 해상도를 정하는 캔버스 (Phaser·Three.js 식) */
+  #sharp { position: absolute; left: 24px; bottom: 24px; width: 704px; height: 396px; border-radius: 10px; background: #000; }
+  /* 게임이 정한 작은 해상도(160×90)를 키워 보이는 도트 캔버스 */
+  #dots { position: absolute; right: 24px; bottom: 24px; width: 480px; height: 270px; image-rendering: pixelated; border-radius: 10px; }
+</style>
+</head>
+<body>
+<div id="info"></div>
+<canvas id="sharp"></canvas>
+<canvas id="dots" width="160" height="90"></canvas>
+<script>
+  // 발열 대책 §5 의 1·2 확인용: devicePixelRatio·캔버스 크기·실제 rAF 속도를 보여 준다
+  const sharp = document.getElementById('sharp'), dots = document.getElementById('dots'), info = document.getElementById('info');
+  let resizes = 0;
+  const fit = () => {
+    const d = window.devicePixelRatio;
+    sharp.width = Math.round(sharp.clientWidth * d); sharp.height = Math.round(sharp.clientHeight * d);
+    resizes++;
+  };
+  addEventListener('resize', fit); fit();
+  // 도트 그림 하나 (16×16 빙수 그릇) — 160×90 캔버스에 그리고 CSS 로 3배 (가장 큰 캔버스가 아니라서 빙수는 도트 게임으로 보지 않는다)
+  const art = [
+    '................', '......wwww......', '....wwwwwwww....', '...wwwwrrwwww...', '..wwwwrrrrwwww..', '..wwwwwrrwwwww..',
+    '.bbbbbbbbbbbbbb.', '.bBBBBBBBBBBBBb.', '..bBBBBBBBBBBb..', '...bBBBBBBBBb...', '....bbbbbbbb....', '......bbbb......',
+    '.....bbbbbb.....', '....bbbbbbbb....', '................', '................'];
+  const pal = { w: '#f4f8ff', r: '#c0392b', b: '#5d8bd4', B: '#8fb6f0' };
+  const dc = dots.getContext('2d');
+  const drawDots = (t) => {
+    dc.fillStyle = '#183048'; dc.fillRect(0, 0, 160, 90);
+    const ox = 72 + Math.round(Math.sin(t / 600) * 50), oy = 36;
+    art.forEach((row, y) => [...row].forEach((ch, x) => { if (pal[ch]) { dc.fillStyle = pal[ch]; dc.fillRect(ox + x, oy + y, 1, 1); } }));
+  };
+  const sc = sharp.getContext('2d');
+  const drawSharp = (t) => {
+    const w = sharp.width, h = sharp.height, d = w / sharp.clientWidth;
+    sc.fillStyle = '#0d0d14'; sc.fillRect(0, 0, w, h);
+    sc.strokeStyle = '#9ad'; sc.lineWidth = 1;
+    for (let x = 0; x < w; x += 6 * d) { sc.beginPath(); sc.moveTo(x, 0); sc.lineTo(x + Math.sin(t / 700) * 40 * d, h); sc.stroke(); }
+    sc.fillStyle = '#fff'; sc.font = (18 * d) + 'px -apple-system'; sc.fillText('선명도 확인 ' + w + '×' + h, 14 * d, 30 * d);
+  };
+  // 실제 rAF 속도 (빙수 프레임 제한이 걸리면 30 근처)
+  let frames = 0, last = performance.now(), fps = 0;
+  const loop = (t) => {
+    frames++;
+    if (t - last >= 1000) { fps = frames * 1000 / (t - last); frames = 0; last = t; show(); }
+    drawDots(t); drawSharp(t);
+    requestAnimationFrame(loop);
+  };
+  const show = () => {
+    info.textContent = [
+      '빙수 시험 발열',
+      'devicePixelRatio  ' + window.devicePixelRatio,
+      'layout            ' + innerWidth + '×' + innerHeight,
+      'sharp canvas      ' + sharp.width + '×' + sharp.height + '  (css ' + sharp.clientWidth + '×' + sharp.clientHeight + ')',
+      'dots canvas       ' + dots.width + '×' + dots.height + '  (css ' + dots.clientWidth + '×' + dots.clientHeight + ', pixelated)',
+      'rAF               ' + fps.toFixed(1) + ' fps',
+      'resize 받은 수     ' + resizes,
+    ].join('\n');
+    console.warn('[fixture] heat dpr=' + window.devicePixelRatio + ' sharp=' + sharp.width + 'x' + sharp.height + ' fps=' + fps.toFixed(1) + ' resizes=' + resizes);
+  };
+  requestAnimationFrame(loop);
+</script>
+</body>
+</html>
