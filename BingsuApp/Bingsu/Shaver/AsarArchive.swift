@@ -133,11 +133,17 @@ struct AsarArchive {
             let out = try FileHandle(forWritingTo: target)
             try fh.seek(toOffset: dataBase + e.offset)
             var remaining = Int(e.size)
+            // FileHandle.read 가 주는 Data 는 autorelease 된다. 덩어리마다 비우지 않으면 함수가 끝날 때까지
+            // asar 크기만큼 쌓여 3GB 기기에서 OS 가 앱을 끈다 (레조넌스 4.1.0, iPad 9세대 85% 에서 종료)
             while remaining > 0 {
-                guard let data = try fh.read(upToCount: min(chunk, remaining)), !data.isEmpty else { break }
-                try out.write(contentsOf: data)
-                remaining -= data.count
-                done += UInt64(data.count)
+                let n: Int = try autoreleasepool {
+                    guard let data = try fh.read(upToCount: min(chunk, remaining)), !data.isEmpty else { return 0 }
+                    try out.write(contentsOf: data)
+                    return data.count
+                }
+                if n == 0 { break }
+                remaining -= n
+                done += UInt64(n)
                 progress(Double(done) / total)
             }
             try out.close()

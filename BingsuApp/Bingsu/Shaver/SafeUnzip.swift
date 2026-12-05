@@ -177,11 +177,14 @@ enum SafeUnzip {
             do {
                 defer { try? out.close() }
                 // 선언 크기를 넘는 순간 멈춘다: 헤더를 속인 압축 폭탄이 공간을 다 쓰지 못하게
+                // 덩어리마다 autoreleasepool: 큰 항목 하나(레조넌스의 app.asar 등)를 푸는 동안 임시 객체가 쌓이지 않게
                 let crc = try archive.extract(entry, skipCRC32: false, progress: nil) { chunk in
-                    if isCancelled() { throw CocoaError(.userCancelled) } // 큰 파일 하나를 푸는 중에도 취소에 반응
-                    written += UInt64(chunk.count)
-                    guard written <= size else { throw UnzipError.corrupted }
-                    try out.write(contentsOf: chunk)
+                    try autoreleasepool {
+                        if isCancelled() { throw CocoaError(.userCancelled) } // 큰 파일 하나를 푸는 중에도 취소에 반응
+                        written += UInt64(chunk.count)
+                        guard written <= size else { throw UnzipError.corrupted }
+                        try out.write(contentsOf: chunk)
+                    }
                 }
                 guard written == size, crc == entry.checksum else { throw UnzipError.corrupted }
             } catch let e as UnzipError {

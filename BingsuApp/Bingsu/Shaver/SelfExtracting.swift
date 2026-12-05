@@ -94,9 +94,14 @@ enum SelfExtracting {
         let total = size - prefix
         while written < total {
             if isCancelled() { try? fm.removeItem(at: out); throw CocoaError(.userCancelled) }
-            guard let part = try input.read(upToCount: chunk), !part.isEmpty else { break }
-            try output.write(contentsOf: part)
-            written += UInt64(part.count)
+            // 읽은 덩어리(autorelease 된 Data)를 바로 비운다 — 안 그러면 파일 크기만큼 메모리에 쌓인다
+            let n: Int = try autoreleasepool {
+                guard let part = try input.read(upToCount: chunk), !part.isEmpty else { return 0 }
+                try output.write(contentsOf: part)
+                return part.count
+            }
+            if n == 0 { break }
+            written += UInt64(n)
         }
         guard written == total else { try? fm.removeItem(at: out); throw CocoaError(.fileReadCorruptFile) }
         NSLog("[SelfExtracting] \(url.lastPathComponent): 앞 \(prefix) 바이트를 떼고 zip \(written) 바이트를 꺼냈어요")
