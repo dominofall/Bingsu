@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>빙수 시험 웹 저장소</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #13324a; color: #fff; font: 22px/1.45 -apple-system, sans-serif; overflow: hidden; }
+  #box { padding: 20px 26px; }
+  button { font: inherit; padding: 8px 18px; margin: 6px 6px 0 0; border-radius: 10px; border: 0; }
+  .ok { color: #8f8; } .fail { color: #f88; }
+  #log { font-size: 18px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div id="box">
+  <h2 style="margin:0 0 6px">빙수 시험 웹 저장소</h2>
+  <div>켠 횟수: <b id="runs">-</b> · 점수: <b id="score">-</b></div>
+  <div style="font-size:16px;opacity:.75">localStorage 와 IndexedDB 에만 저장한다(파일 저장 없음). Space 로 점수 +1</div>
+  <button id="add">점수 +1</button>
+  <button id="wipe">이 화면에서 지우기</button>
+  <div id="log"></div>
+</div>
+<script>
+  // 얼음 단지(IceJar) 확인용: save.json 이 담지 않는 저장만 쓴다
+  //  - localStorage: 게임 접두사(rcb./bingsu.)가 아닌 키
+  //  - IndexedDB: keyPath 있는 store 와 없는 store, 숫자·글자·Date·Uint8Array 값
+  const lines = [];
+  const check = (name, ok, extra) => {
+    lines.push('<div class="' + (ok ? 'ok' : 'fail') + '">' + (ok ? 'OK ' : 'FAIL ') + name + (extra ? ' · ' + extra : '') + '</div>');
+    console.warn('[fixture] ' + (ok ? 'OK ' : 'FAIL ') + name + (extra ? ' ' + extra : ''));
+    document.getElementById('log').innerHTML = lines.join('');
+  };
+
+  const DB = 'bingsu-fixture-web', LS = 'fixtureWebStore.runs';
+  const open = () => new Promise((res, rej) => {
+    const req = indexedDB.open(DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('saves')) db.createObjectStore('saves', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs');   // 키를 밖에 두는 store
+    };
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+  });
+  const tx = (db, mode, fn) => new Promise((res, rej) => {
+    const t = db.transaction(['saves', 'blobs'], mode);
+    const out = fn(t);
+    t.oncomplete = () => res(out);
+    t.onerror = () => rej(t.error);
+  });
+  const get = (store, key) => new Promise((res) => { const r = store.get(key); r.onsuccess = () => res(r.result); r.onerror = () => res(undefined); });
+
+  let runs = 0, score = 0;
+  const show = () => { document.getElementById('runs').textContent = runs; document.getElementById('score').textContent = score; };
+
+  (async () => {
+    // 1) localStorage (접두사 없는 키)
+    runs = Number(localStorage.getItem(LS) || 0) + 1;
+    localStorage.setItem(LS, String(runs));
+    check('localStorage 이어짐', runs > 1 || localStorage.getItem(LS) === '1', '켠 횟수 ' + runs);
+
+    // 2) IndexedDB 읽기
+    let db;
+    try { db = await open(); } catch (e) { check('IndexedDB 열기', false, String(e)); return; }
+    check('IndexedDB 열기', true, DB + ' v' + db.version);
+    const prev = await tx(db, 'readonly', (t) => ({ save: get(t.objectStore('saves'), 1), blob: get(t.objectStore('blobs'), 'bytes') }));
+    const save = await prev.save, blob = await prev.blob;
+    score = (save && Number(save.score)) || 0;
+    check('IndexedDB 이어짐', !!save, save ? '점수 ' + save.score + ' · ' + new Date(save.when).toLocaleString() : '처음 켬');
+    check('이진 값 이어짐', !save || (blob && blob.length === 4 && blob[0] === 1), blob ? '[' + Array.from(blob).join(',') + ']' : '없음');
+    show();
+
+    // 3) 저장 (점수를 올릴 때마다, 그리고 처음 켤 때 한 번)
+    const write = async () => {
+      await tx(db, 'readwrite', (t) => {
+        t.objectStore('saves').put({ id: 1, score, when: new Date(), note: '얼음 단지 시험' });
+        t.objectStore('blobs').put(new Uint8Array([1, 2, 3, score & 255]), 'bytes');
+      });
+      console.warn('[fixture] 저장함 score=' + score);
+    };
+    await write();
+
+    const bump = async () => { score++; show(); await write(); };
+    document.getElementById('add').onclick = bump;
+    window.addEventListener('keydown', (e) => { if (e.code === 'Space') { e.preventDefault(); bump(); } });
+    document.getElementById('wipe').onclick = async () => {
+      localStorage.removeItem(LS);
+      await tx(db, 'readwrite', (t) => { t.objectStore('saves').clear(); t.objectStore('blobs').clear(); });
+      check('이 화면에서 지움', true, '앱을 껐다 켜면 백업에서 돌아와야 한다');
+    };
+  })();
+</script>
+</body>
+</html>

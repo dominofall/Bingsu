@@ -62,9 +62,12 @@ enum SafeUnzip {
         case notAZip, truncated(UInt64), corrupted, empty
         case tooLarge(UInt64), tooManyEntries, notEnoughSpace(needed: UInt64, free: UInt64), unsafePath(String)
         case duplicateName(String)
+        /// 뒤에 zip 이 붙어 있지 않은 윈도우 설치 프로그램 (7z·rar 자동 압축, NSIS, Inno Setup…)
+        case installer(String)
         var errorDescription: String? {
             switch self {
             case .notAZip: return "zip 파일이 아니에요"
+            case .installer(let what): return "\(what)이라 풀 수 없어요. PC 에서 적용한 뒤 게임 폴더를 압축해 가져와 주세요"
             case .truncated(let n): return "내려받다가 끊긴 것 같아요 · 파일 크기 \(SafeUnzip.megabytes(n))"
             case .corrupted: return "압축 파일이 손상됐어요 · 내려받다가 끊긴 것 같아요"
             case .empty: return "압축 파일 안에 아무것도 없어요"
@@ -88,8 +91,27 @@ enum SafeUnzip {
         return UInt64(v?.volumeAvailableCapacityForImportantUsage ?? 0)
     }
 
-    /// zip 을 destination 아래로 푼다
+    /// zip 을 destination 아래로 푼다.
+    /// 앞에 윈도우 실행 파일이 붙은 자동 압축(한글 패치가 `.exe` 로 오는 경우)이면 zip 부분만 떼어 내 푼다 — `SelfExtracting`.
+    /// 떼어 낸 zip 도 아래 검사를 똑같이 거친다. 실행은 하지 않는다
     static func unzip(_ zipURL: URL, to destination: URL, progress: (Double) -> Void, isCancelled: () -> Bool = { false }) throws {
+        guard !SelfExtracting.startsAsZip(zipURL) else {
+            return try unzipPlain(zipURL, to: destination, progress: progress, isCancelled: isCancelled)
+        }
+        switch SelfExtracting.peek(zipURL) {
+        case .zipTail(let prefix):
+            let unwrapped = try SelfExtracting.unwrap(zipURL, prefix: prefix,
+                                                      into: zipURL.deletingLastPathComponent(), isCancelled: isCancelled)
+            defer { try? FileManager.default.removeItem(at: unwrapped) }
+            return try unzipPlain(unwrapped, to: destination, progress: progress, isCancelled: isCancelled)
+        case .installer(let what):
+            throw UnzipError.installer(what)
+        case .plain:
+            return try unzipPlain(zipURL, to: destination, progress: progress, isCancelled: isCancelled)
+        }
+    }
+
+    private static func unzipPlain(_ zipURL: URL, to destination: URL, progress: (Double) -> Void, isCancelled: () -> Bool = { false }) throws {
         guard let archive = try? Archive(url: zipURL, accessMode: .read) else { throw classifyOpenFailure(zipURL) }
         let fm = FileManager.default
         let destBase = destination.standardizedFileURL

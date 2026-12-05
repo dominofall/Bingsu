@@ -18,7 +18,17 @@ if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then echo
 # 공개하지 않는 것: 계획서·세션 메모(팬게임 분석·내부 결정), 디자인 보드(게임 화면 캡처 포함), 엔진 PoC 기록,
 # TestFlight 제출 메모(심사 메모·내부 링크), 심사 확인용 게임(기획·제작 메모. 게임은 mino-bingsu 저장소로 따로 배포)
 # docs/engines/compat-plan.md: 여러 엔진 호환 계획(팬게임 조사 표·내부 결정이 든 계획서라 PLAN.md 와 같이 뺀다, 2026-11-11)
-EXCLUDE="PLAN.md NEXT_SESSION.md design docs/phase3-mkxp-poc.md docs/beta/testflight-info.md docs/review-game tools/review-game docs/engines/compat-plan.md"
+# docs/translate: 자동번역 설계와 실측 기록(2026-11-30 사용자 결정 "빙수만의 기능이라 외부로 안 넘어가면 좋겠다").
+# tools/jam-*: 그 측정에 쓴 도구들. 재는 방법 자체가 노하우라 함께 뺀다(2026-12-02 사용자 "비공개로 커밋").
+#   남의 한글패치 자료를 분석한 표, 어떤 길을 왜 기각했는지(번역·후편집·사전 만들기·종류 가르기), 측정 숫자가 들어 있다.
+#   compat-plan.md 와 같은 종류 — 코드가 아니라 노하우라서 뺀다.
+#   **그런데 코드 주석에도 같은 내용이 있다** — `BingsuApp/Bingsu/Jam/` 주석 100여 군데에 측정 숫자와
+#   기각 이유가 들어 있다(주석 비율 14~41%). Jam 을 통째로 빼면 BingsuApp.swift·MenuBoardStore.swift·
+#   DishPrefs.swift 가 참조해 빌드가 깨지므로 뺄 수 없다. 그래서 **아래에 그물을 놓았다**:
+#   사본에 `3차-NN` 같은 측정 표시가 남아 있으면 멈춘다. 2026-11-30 현재 **아직 결정되지 않은 문제다** —
+#   ⓐ 그냥 공개 ⓑ 주석에서 측정 내용을 걷고 docs 를 가리키게 ⓒ 공개본용으로만 주석을 줄인 사본.
+#   주석은 "왜 이렇게 짰는지"를 담아 같은 실수를 막는 장치라 걷어내면 코드가 나빠진다는 것도 같이 재 봤다.
+EXCLUDE="PLAN.md NEXT_SESSION.md design docs/phase3-mkxp-poc.md docs/beta/testflight-info.md docs/review-game tools/review-game docs/engines/compat-plan.md docs/translate tools/jam-tone tools/jam-llm tools/jam-nmt tools/jam-ruby"
 
 mkdir -p "$DEST"
 git -C "$ROOT" archive --format=tar HEAD | tar -x -C "$DEST"
@@ -61,6 +71,19 @@ if [ -f "$ROOT/Keys/LOCAL_NOTES.md" ]; then
     cid=$(sed -n '8p' "$ROOT/Keys/LOCAL_NOTES.md" | grep -oE '[0-9]+-[a-z0-9]+' | head -1 || true)
     [ -z "$cid" ] || ! grep -rqF "$cid" "$DEST" || { echo "Google 클라이언트 ID 가 든 파일이 있어요"; fail=1; }
 fi
+# 번역 기능의 노하우가 코드 주석으로 새는지 (2026-11-30, 위 docs/translate 설명 참고).
+# `docs/translate` 는 빼지만 `Jam/` 주석에 같은 측정 내용이 남아 있다. 결정이 날 때까지 멈춘다.
+# 그냥 공개하기로 정했으면 `JAM_COMMENTS_OK=1` 을 넘긴다 (그 결정을 PLAN·NEXT_SESSION 에 적을 것).
+if [ "${JAM_COMMENTS_OK:-0}" != "1" ]; then
+    jam=$(grep -rIlE '3차-[0-9]+' "$DEST" | grep -v '/tools/export-public.sh$' || true)
+    if [ -n "$jam" ]; then
+        echo "번역 측정 기록이 코드 주석에 남아 있어요 (docs/translate 는 뺐는데 주석으로 새요):"
+        echo "$jam" | sed "s|^$DEST/||"
+        echo "  → 걷어내거나, 공개하기로 정했으면 JAM_COMMENTS_OK=1 로 다시 돌리세요"
+        fail=1
+    fi
+fi
+
 if [ "$fail" -ne 0 ]; then echo "공개본을 만들지 않았어요. $DEST 를 지우고 고친 뒤 다시"; exit 1; fi
 
 git -C "$DEST" init -q -b main

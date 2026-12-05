@@ -53,13 +53,12 @@ struct DeliveryView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if case .skinDone(let r) = delivery.stage {
-                    // 스킨 zip: 넣은 스킨을 보여 주고 쓸지 묻는다. 고르면 전역 패드 설정(설정 › 가상 패드)에 반영
-                    SkinImportCard(result: r) { useSkin, useLayouts in
-                        var g = PadPrefs.global()
-                        if useSkin, r.installed { g.skin = r.id == SpoonSkin.defaultID ? nil : r.id }
-                        if useLayouts, let l = r.layouts { g.layouts = (g.layouts ?? [:]).merging(l) { _, new in new } }
-                        if useSkin || useLayouts { PadPrefs.setGlobal(g) }
-                        NSLog("[Delivery] 스킨 \(useSkin ? "씀" : "안 씀") · 배치 \(useLayouts ? g.layouts?.count ?? 0 : 0)개")
+                    // 스킨·배치 zip: 넣은 스킨과 같은 기종 배치를 보여 주고, 전역 또는 특정 게임에 적용한다 (빌드 56)
+                    SkinImportCard(result: r) { useSkin, useLayouts, chosenTarget in
+                        if useSkin || useLayouts {
+                            SkinImportCard.apply(result: r, useSkin: useSkin, useLayouts: useLayouts, to: chosenTarget)
+                        }
+                        NSLog("[Delivery] 스킨 \(useSkin ? "씀" : "안 씀") · 배치 \(useLayouts ? "씀" : "안 씀") · 대상 \(chosenTarget)")
                         onDone(nil)
                     }
                 } else {
@@ -100,7 +99,7 @@ struct DeliveryView: View {
                 Task { try? await Task.sleep(for: .seconds(4)); finishBowl() }
             }
         }
-        .background(GamePicker(isPresented: $picking, types: [.zip, .bingsuSkin]) { url in
+        .background(GamePicker(isPresented: $picking, types: GamePicker.defaultTypes + [.bingsuSkin]) { url in
             let target = repickTarget; repickTarget = nil
             if let url { delivery.start(from: url, preferring: target) }
         }.frame(width: 0, height: 0))

@@ -1,0 +1,72 @@
+{
+ "v": 1,
+ "lang": "it",
+ "_": "같은 규칙. 이탈리아어로 만든 팬게임이 생각보다 많다",
+ "idioms": {
+  "pareggiato i conti": {
+   "to": "avuto la nostra vendetta",
+   "why": "셈을 맞추다(복수하다)가 \"대화를 마무리\" 로 나온다"
+  },
+  "pareggiare i conti": {
+   "to": "vendicarsi",
+   "why": "위의 원형"
+  },
+  "fiera feroce": {
+   "to": "bestia feroce",
+   "why": "fiera 가 박람회로 나온다 — \"사나운 박람회\" → \"사나운 짐승\""
+  },
+  "una fiera": {
+   "to": "una bestia",
+   "why": "위와 같다"
+  },
+  "con la puzza sotto il naso": {
+   "to": "arrogante",
+   "why": "\"코 밑에 냄새 나는\" → \"교만한\""
+  },
+  "a malincuore": {
+   "to": "con tristezza",
+   "why": "\"기꺼이 아니었다\" → \"슬프게도\""
+  },
+  "A caval donato": {
+   "to": "A un regalo ricevuto",
+   "why": "속담이 음차된다 — \"카발 도나토에게\" → \"받은 선물에\""
+  },
+  "gioco di luci": {
+   "to": "scintillio della luce",
+   "why": "\"빛놀이\" → \"빛의 반짝임\""
+  },
+  "ci penserà il capo a": {
+   "to": "il capo si occuperà di",
+   "why": "pensarci a = 처리하다. \"생각하실 거예요\" → \"처리할 것입니다\""
+  }
+ },
+ "senses": {},
+ "_senses": "비었다. 한국어 표기가 정해진 말은 이 사전이 아니라 게임별 용어집(JamDict.words)이 맡는다",
+ "ambiguous": {
+  "fiera": [
+   "야수",
+   "박람회",
+   "당당한"
+  ],
+  "Prego": [
+   "어서",
+   "천만에요",
+   "부탁합니다"
+  ],
+  "capo": [
+   "두목",
+   "사장",
+   "우두머리"
+  ],
+  "campo": [
+   "들판",
+   "경기장",
+   "분야"
+  ],
+  "piano": [
+   "층",
+   "천천히",
+   "계획"
+  ]
+ }
+}

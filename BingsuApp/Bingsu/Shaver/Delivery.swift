@@ -161,6 +161,13 @@ final class Delivery: ObservableObject {
     /// 바뀐 파일만 든 zip(또는 게임의 일부만 든 zip)이면 그 게임의 패치 화면으로(`.patchReady`) 보낸다.
     func start(from source: URL, preferring targetID: String? = nil, removeWindowsBinaries: Bool = true) {
         guard !stage.isBusy else { NSLog("[Delivery] busy — ignored new import"); return }
+        // 유료 한도(PLAN 9.0a): 새 게임을 넣을 때만 본다. 업데이트·패치(targetID)는 해당 없음.
+        // 베타 동안은 잠금이 열려 있어 걸리지 않는다 (Kitchen/Plus.swift)
+        if targetID == nil, !Plus.canAddGame(current: MenuBoardStore.addedGameCount) {
+            NSLog("[Delivery] 게임 수 한도 — 가져오기 멈춤")
+            stage = .failed(Plus.gameLimitMessage)
+            return
+        }
         let flag = CancelFlag()
         cancelFlag = flag
         stage = .copying
@@ -386,7 +393,26 @@ final class Delivery: ObservableObject {
 
         // 4) 게임 확인
         report(.checking)
-        let recipe = RecipeDetector.detect(folder: root)
+        // 스크립트가 폴더로 나뉜 소스 배포본(Data/Scripts/*.rb 만 있고 합쳐진 Scripts 파일이 없음)은 여기서 묶어 준다
+        ScriptFolder.buildIfNeeded(root)
+        var recipe = RecipeDetector.detect(folder: root)
+        // 맨 위에 게임 폴더와 설명 파일(README.md 등)이 섞여 있어 한 겹 벗기기가 멈춘 경우:
+        // 바로 아래 폴더 중 게임인 것이 하나면 그것을 루트로 쓴다 (깃랩·깃허브 소스 압축)
+        if recipe == .unknown {
+            let subs = visibleItems(root).filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            if subs.count <= 8 {
+                var hits: [URL] = []
+                for sub in subs {
+                    ScriptFolder.buildIfNeeded(sub)
+                    if RecipeDetector.detect(folder: sub) != .unknown { hits.append(sub) }
+                }
+                if hits.count == 1 {
+                    NSLog("[Delivery] 맨 위에 설명 파일이 섞여 있어 ‘\(hits[0].lastPathComponent)’ 를 게임 루트로 씀")
+                    root = hits[0]
+                    recipe = RecipeDetector.detect(folder: root)
+                }
+            }
+        }
         if recipe == .unknown, RTPShelf.looksLikeRTP(root) {
             let name = RTPShelf.guessName(root, sourceName: source.lastPathComponent)
             try RTPShelf.install(root, name: name)

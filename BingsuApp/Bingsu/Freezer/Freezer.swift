@@ -114,15 +114,25 @@ struct Freezer {
     /// 얼려두기: 날짜 붙인 복사본. 같은 분에 또 하면 -2, -3 …
     @discardableResult
     func freeze() -> URL? {
-        guard FileManager.default.fileExists(atPath: localStorageFile.path) else { return nil }
-        try? FileManager.default.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        let hasSave = fm.fileExists(atPath: localStorageFile.path)
+        // 웹 저장소(IndexedDB 등)에만 저장하는 게임도 백업할 수 있어야 한다 (Freezer/IceJar.swift)
+        let hasWeb = fm.fileExists(atPath: IceJar.file(for: dish).path)
+        guard hasSave || hasWeb else { return nil }
+        try? fm.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
         let base = Self.stamp.string(from: Date())
-        var dest = backupsDirectory.appendingPathComponent("\(base).json")
+        var name = base
+        var dest = backupsDirectory.appendingPathComponent("\(name).json")
         var n = 2
-        while FileManager.default.fileExists(atPath: dest.path) {
-            dest = backupsDirectory.appendingPathComponent("\(base)-\(n).json"); n += 1
+        while fm.fileExists(atPath: dest.path) || fm.fileExists(atPath: backupsDirectory.appendingPathComponent(name + IceJar.backupSuffix).path) {
+            name = "\(base)-\(n)"; dest = backupsDirectory.appendingPathComponent("\(name).json"); n += 1
         }
-        return (try? FileManager.default.copyItem(at: localStorageFile, to: dest)) != nil ? dest : nil
+        // save.json 이 없는 게임(웹 저장소만)은 짝 파일 하나로 남긴다
+        guard hasSave else { return IceJar.freezeAlone(stamp: name, for: dish) }
+        guard (try? fm.copyItem(at: localStorageFile, to: dest)) != nil else { return nil }
+        // 웹 저장소(IndexedDB 등)도 같은 이름의 짝 파일로 함께 얼린다 (Freezer/IceJar.swift)
+        IceJar.freeze(alongside: dest, for: dish)
+        return dest
     }
 
     /// 이미 검증한 저장 데이터(다른 기기 것 등)를 백업 목록에 바로 넣는다. 동기화 충돌에서 고르지 않은 쪽
@@ -141,7 +151,11 @@ struct Freezer {
     func backups() -> [Backup] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: backupsDirectory, includingPropertiesForKeys: [.contentModificationDateKey],
                                                                  options: [.skipsHiddenFiles])) ?? []
-        return urls.filter { $0.pathExtension.lowercased() == "json" }.map { url in
+        // `<이름>.web.json` 은 그 백업의 웹 저장소 짝이라 목록에 따로 보이지 않는다.
+        // 다만 짝만 있는 것(웹 저장소에만 저장하는 게임)은 그 자체가 하나의 백업이다
+        let json = urls.filter { $0.pathExtension.lowercased() == "json" }
+        let saveStamps = Set(json.filter { !IceJar.isPair($0.lastPathComponent) }.map { IceJar.stamp(of: $0) })
+        return json.filter { !IceJar.isPair($0.lastPathComponent) || !saveStamps.contains(IceJar.stamp(of: $0)) }.map { url in
             let name = url.deletingPathExtension().lastPathComponent
             let date = Self.stamp.date(from: String(name.prefix(15)))
                 ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -153,11 +167,20 @@ struct Freezer {
         // 백업 폴더 안의 파일만 지운다
         guard backup.url.deletingLastPathComponent().standardizedFileURL == backupsDirectory.standardizedFileURL else { return }
         try? FileManager.default.removeItem(at: backup.url)
+        if !IceJar.isPair(backup.url.lastPathComponent) { IceJar.delete(pairOf: backup.url) }
     }
 
     /// 백업으로 되돌리기: 백업 파일도 Files 앱으로 바뀔 수 있으니 가져오기와 같은 검증을 거친다.
+    /// 웹 저장소 짝 파일이 있으면 같이 되돌린다 (게임이 다음에 열릴 때 웹뷰에 들어간다)
     func restore(_ backup: Backup) throws {
+        // 웹 저장소에만 저장하는 게임의 백업(짝 파일만): 지금 것을 먼저 얼리고 웹 저장소만 되돌린다
+        if IceJar.isPair(backup.url.lastPathComponent) {
+            freeze()
+            guard IceJar.restoreFile(backup.url, for: dish) else { throw ImportError.notBackup }
+            return
+        }
         try replace(with: Data(contentsOf: backup.url))
+        IceJar.restore(pairOf: backup.url, for: dish)
     }
 
     /// PC 백업 가져오기 / 되돌리기 공통: 검증 → 현재 것을 백업 → save.json 교체(savedAt = 지금)

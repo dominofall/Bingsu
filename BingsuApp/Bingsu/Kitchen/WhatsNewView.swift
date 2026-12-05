@@ -48,6 +48,40 @@ enum WhatsNew {
 
     /// 새 빌드는 맨 위에. 빌드마다 세 줄 이하
     static let notes: [Note] = [
+        // 61 글은 사용자 문장 (2026-12-04), 전체 외부 그룹으로 나갈 빌드(56 → 61). 57~60 은 빠른 그룹에만 나가 글이 없었고 여기에 함께 담는다
+        // 63 글은 사용자 문장 (2026-12-05, "키고"만 사용자 허락으로 "켜고"), 외부 테스트로 나갈 빌드 (61 → 63, 62 는 빠른 그룹만)
+        Note(build: 63, title: "패드 레이아웃 개편, iCloud 연동 수정, 3D 게임 속도 개선", message: "불편한 점은 Q&A로", items: [
+            Item(symbol: "cube", text: "일부 웹 게임에서 3D를 2D로 그릴 때 프레임이 떨어지는 문제를 해결하기 위해 3D 그리기 가속 기능을 추가했습니다. 아직 개발중인 기능이며 해당 기능을 켜고 게임을 할 경우 오류가 날 수 있습니다."),
+            Item(symbol: "icloud", text: "iCloud 연동 기능 중 충돌이 일어나는 문제를 수정했습니다."),
+            Item(symbol: "square.and.arrow.up.on.square", text: "패드 레이아웃 수정 기능을 간편화했습니다. 패드 레이아웃 공유가 이제 코드로 가능합니다. 여러분의 레이아웃을 공유해 주세요."),
+        ]),
+        Note(build: 61, title: "한글 패치/세이브 버그 수정/임시 메모리 최적화 및 기타", message: "불편한 점은 Q&A로", items: [
+            Item(symbol: "doc.zipper", text: ".exe 로 받은 한글 패치 중 압축 파일이 들어 있는 것은 이제 바로 적용할 수 있습니다."),
+            Item(symbol: "square.and.arrow.down", text: "PC 세이브 넣기가 눌리지 않던 문제를 고쳤습니다. 이제 누르면 게임을 끝낼지 물어보고 바로 파일 고르는 창이 열립니다."),
+            Item(symbol: "arrow.uturn.backward", text: "게임 도중에 저장한 내용이 사라지고 게임을 켠 시점으로 되돌아가던 문제를 고쳤습니다."),
+            Item(symbol: "memorychip", text: "임시 메모리 최적화를 진행했습니다. 일부 게임을 보다 쾌적하게 즐길 수 있습니다."),
+            Item(symbol: "sparkles", text: "일부 게임에서 효과 그림이 두 갈래로 나뉘는 현상을 고쳤습니다."),
+            Item(symbol: "ladybug", text: "기타 버그 패치"),
+            Item(symbol: "gamecontroller", text: "기본 게임이 새로워졌습니다. 홈페이지 리뉴얼과 함께 새롭게 디자인된 게임을 즐겨보세요."),
+        ]),
+        // 56 글은 사용자 문장 (2026-11-27), 외부 테스트로 나갈 빌드. 제목은 사용자가 고치면 그 문장으로
+        Note(build: 56, title: "패드 배치 주고받기, 조작 오류 수정", message: "불편한 점은 Q&A로", items: [
+            Item(symbol: "square.and.arrow.up.on.square", text: "가상 패드 배치와 스킨을 이제 다른사람에게 공유할 수 있습니다."),
+            Item(symbol: "hand.tap", text: "게임에서 가상패드와 터치가 같이 입력되는 문제를 해결했습니다."),
+            Item(symbol: "ladybug", text: "일부 게임이 구동되지 않는 문제를 해결했습니다."),
+            Item(symbol: "wrench.and.screwdriver", text: "작동이 되지 않는 게임을 임시로 하기 위해 이 게임 설정 › 호환성에서 보조 기능을 끄고 순정으로 실행할 수 있는 기능을 추가했습니다"),
+        ]),
+        // 55 제목은 사용자 문장 "버그수정" (2026-11-26), 외부 테스트로 나갈 빌드
+        Note(build: 55, title: "버그수정", message: "불편한 점은 Q&A로", items: [
+            Item(symbol: "ladybug", text: "제목에 é 처럼 악센트가 들어간 게임이 켜자마자 꺼지던 문제를 고쳤습니다."),
+        ]),
+        // 54 글에 넣을 네 가지는 사용자가 고름 (2026-11-26), 외부 테스트로 나갈 빌드. 제목은 사용자가 고치면 그 문장으로
+        Note(build: 54, title: "충돌 문제 수정, 가상 패드 기본 배치 업데이트", message: "불편한 점은 Q&A로", items: [
+            Item(symbol: "arrow.triangle.2.circlepath", text: "기기 사이에서 저장 데이터가 충돌했을 때, 두 저장의 게임 버전이 다르면 그 사실을 함께 알려 줍니다."),
+            Item(symbol: "ladybug", text: "자동 저장이 일부 게임과 부딪혀 게임을 켜자마자 꺼지던 문제를 수정했습니다."),
+            Item(symbol: "trash", text: "게임을 저장 데이터까지 삭제할 때 앱이 종료되던 문제를 수정했습니다."),
+            Item(symbol: "gamecontroller", text: "게임에 맞는 가상 패드 배치로 열리도록 기본값을 바꿨습니다. 직접 고른 배치가 있으면 그대로 쓰입니다."),
+        ]),
         // 53 글은 사용자 문장 (2026-11-22), 외부 테스트로 나갈 빌드
         Note(build: 53, title: "불러오기 및 웹 게임 추가 업데이트", message: "불편한 점은 Q&A로", items: [
             Item(symbol: "star", text: "불러오기에 즐겨찾기 기능을 추가하고, 불러오기를 눌렀을 때 불러와지지 않는 버그를 수정했습니다."),
@@ -156,8 +190,12 @@ struct WhatsNewSheet: View {
 
     /// 시트 높이: 손잡이 + 머리 + 빌드마다 머리글 + 줄 수 + 링크 + 버튼 둘
     var sheetHeight: CGFloat {
-        let lines = notes.reduce(0) { $0 + $1.items.count }
-        return 206 + CGFloat(notes.count) * 34 + CGFloat(lines) * 46 + (notes.count > 1 ? 10 : 0)
+        // 줄마다 두 줄로 어림하던 것을 글자 수로 센다 — 61 글(일곱 줄, 세 줄짜리 포함)에서 마지막 줄이 잘렸다 (2026-12-04).
+        // 한 줄에 한글 스물네 자쯤, 한 줄 높이 20, 줄 사이 10. 넘치면 가운데만 스크롤되니 조금 모자라도 깨지지는 않는다
+        let rows = notes.reduce(CGFloat(0)) { sum, n in
+            sum + n.items.reduce(CGFloat(0)) { $0 + CGFloat(max(1, Int((Double($1.text.count) / 24).rounded(.up)))) * 20 + 10 }
+        }
+        return 206 + CGFloat(notes.count) * 34 + rows + (notes.count > 1 ? 10 : 0)
     }
 
     var body: some View {

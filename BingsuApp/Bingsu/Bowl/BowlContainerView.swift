@@ -98,13 +98,11 @@ struct BowlContainerView: View {
     @AppStorage("spoon.leftHanded") private var gLeftHanded = false
     @AppStorage(PadPrefs.skinKey) private var gSkin: String?
     @AppStorage(PadPrefs.layoutsKey) private var gLayouts: Data?
-    private var padPrefs: PadPrefs {
-        var p = prefsStore.effectivePad(for: dish.id)
-        // 기본·레트로·한손 배치에는 LT/RT 가 없다: 트리거를 쓰는 게임은 게임별로 따로 고르지 않았으면 스틱 배치로 연다.
-        // 사용자가 배치 편집에서 LT·RT 를 더했으면 그 배치를 그대로 쓴다 (종류가 아니라 배치로 판단)
-        if !p.providesTriggers(), CutlerySet.forDish(dish).needsTriggers, prefsStore.prefs(for: dish.id).pad == nil { p.kind = .standard }
-        return p
-    }
+    @AppStorage(PadPrefs.padKey) private var gPad: String?
+    @ObservedObject private var padLibrary = PadLibrary.shared
+    /// 게임에 맞는 배치 규칙까지 거친 값 (`CutlerySet.suggestedKind(for:)`): 트리거를 쓰는 게임은 스틱으로,
+    /// 오른스틱을 쓰는 게임은 Xbox 전체로, 확인·취소만 쓰는 게임은 레트로로 연다
+    private var padPrefs: PadPrefs { prefsStore.effectivePad(for: dish) }
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var posture = PostureWatch.shared
 
@@ -186,14 +184,9 @@ struct BowlContainerView: View {
             if showHUD {
                 VStack {
                     HStack { ThermometerHUD(thermometer: thermometer); Spacer() }.padding(.horizontal, 12).padding(.top, 8)
-                    // 진단: 지금 눌린 패드 버튼 (가상 패드·실제 컨트롤러 공통)
-                    HStack {
-                        Text(padDebugText).font(.caption2.monospaced()).foregroundStyle(.white.opacity(0.8))
-                            .padding(.horizontal, 8).padding(.vertical, 3).background(.black.opacity(0.5), in: Capsule())
-                        Spacer()
-                    }.padding(.horizontal, 12)
                     Spacer()
                 }
+                .allowsHitTesting(false)
             }
             if audioDiag {
                 VStack {
@@ -263,7 +256,8 @@ struct BowlContainerView: View {
             recorder.setActive(phase == .active && visible)
             showReturnToast()
         }
-        .onChange(of: webView) { _, wv in spoon.webView = wv; keyStrip.webView = wv }
+        .onChange(of: webView) { _, wv in spoon.webView = wv; keyStrip.webView = wv; sendPadTouch(padShown, to: wv) }
+        .onChange(of: padShown) { _, on in sendPadTouch(on) }
         .onChange(of: posture.notice) { _, on in if on { showEditor = false; openPause() } }
         .onChange(of: visible) { _, v in
             if !v && showMenu { closePause(resume: false) }
@@ -416,14 +410,6 @@ struct BowlContainerView: View {
         return KeyStripPlace.place(count: stripKeys.count, screen: size, safe: ins, game: game, avoid: [orb], island: KeyStripPlace.islandSide())
     }
 
-    private var padDebugText: String {
-        let names = spoon.pressed.sorted { $0.rawValue < $1.rawValue }.map { $0.glyph }.joined(separator: " ")
-        let l = spoon.leftStick.vector, r = spoon.rightStick.vector
-        let pads = GCController.controllers().filter { $0.extendedGamepad != nil && !$0.isSnapshot }.count
-        return String(format: "pad:%d  [%@]  L(%.2f,%.2f) R(%.2f,%.2f)  %@", pads, names, l.dx, l.dy, r.dx, r.dy,
-                      spoon.cutlery.transport == .gamepad ? "gamepad" : "keyboard")
-    }
-
     /// 발열 사다리의 단계: 프레임(자동이고 처음부터 제한 없음) → 해상도(화질 자동이고 더 낮출 수 있음). 명세 IMPLEMENTATION-web3.md §5-3
     private static func makeLadder(_ dish: Dish, prefs: DishPrefs, quality: Quality) -> HeatLadder {
         var steps: [HeatLadder.Step] = []
@@ -462,6 +448,12 @@ struct BowlContainerView: View {
 
     private var currentFpsCap: Int? { heatCapped ? 30 : baseFpsCap }
 
+    /// 가상 패드가 보이는 동안에는 화면 탭이 합성 마우스 이벤트로 게임 조작에 들어가지 않게 한다
+    /// (`BowlScripts.atDocumentStart` 의 `__bingsuPadTouch`, 7.4). 패드를 숨기면 통과시켜 터치로도 놀 수 있다
+    private func sendPadTouch(_ shown: Bool, to wv: WKWebView? = nil) {
+        (wv ?? webView)?.evaluateJavaScript("window.__bingsuPadTouch && __bingsuPadTouch(\(shown))", completionHandler: nil)
+    }
+
     private func applyFpsCap(_ cap: Int?) {
         recorder.fpsCap = cap
         thermometer.fpsTarget = Double(cap ?? 60)
@@ -483,7 +475,8 @@ struct BowlContainerView: View {
             fpsLimit: SyrupShelf.forDish(dish).hides("fps") ? nil : Binding(get: { prefsStore.prefs(for: dish.id).fpsLimit }, set: setFpsLimit),
             quality: SyrupShelf.forDish(dish).hides("quality") ? nil
                 : Binding(get: { prefsStore.prefs(for: dish.id).quality }, set: { q in prefsStore.update(dish.id) { $0.quality = q } }),
-            musicRate: dish.knownWeb == .pokerogue ? Binding(get: { prefsStore.prefs(for: dish.id).musicRate }, set: setMusicRate) : nil,
+            musicRate: dish.knownWeb == .pokerogue || dish.recipe == .electron ? Binding(get: { prefsStore.prefs(for: dish.id).musicRate }, set: setMusicRate) : nil,
+            drawFix: Binding(get: { prefsStore.prefs(for: dish.id).drawFix == true }, set: setDrawFix),
             runningQuality: quality, showHUD: $showHUD,
             onResume: { closePause() },
             onHome: { autoSave("home"); closePause(resume: false); flush(); spoon.releaseAll(); onHome(); Igloo.shared.afterPlay(dish, stillRunning: true) },
@@ -547,12 +540,13 @@ struct BowlContainerView: View {
 
     /// 일시정지 화면에서 바꾼 패드 값은 이 게임에만 저장한다 (9.3)
     private func setPadHere(_ p: PadPrefs) {
-        prefsStore.update(dish.id) { $0.pad = p }
+        prefsStore.setPad(p, for: dish.id)
     }
 
     /// "모든 게임에 적용": 지금 값을 전역 설정으로 쓰고 이 게임은 전역을 따르게 한다
     private func applyPadToAll() {
-        PadPrefs.setGlobal(padPrefs)
+        // 이 게임의 저장값(가리키는 패드 + 바깥 설정)을 그대로 전역으로 (패드를 복사하지 않는다)
+        PadPrefs.setGlobal(prefsStore.storedPad(for: dish.id))
         prefsStore.update(dish.id) { $0.pad = nil }
         showToast("모든 게임에 적용했어요")
     }
@@ -561,6 +555,12 @@ struct BowlContainerView: View {
     private func setMusicRate(_ v: MusicRate?) {
         prefsStore.update(dish.id) { $0.musicRate = v }
         webView?.evaluateJavaScript("window.__bingsuMusicRate && __bingsuMusicRate(\((v ?? .default).rawValue))", completionHandler: nil)
+    }
+
+    /// 3D 그리기 가속: 저장하고 지금 페이지에도 바로 적용한다 (BowlScripts.drawFix)
+    private func setDrawFix(_ on: Bool) {
+        prefsStore.update(dish.id) { $0.drawFix = on ? true : nil }
+        webView?.evaluateJavaScript("window.__bingsuDrawFix = \(on)", completionHandler: nil)
     }
 
     private func setFpsLimit(_ v: FpsLimit?) {
@@ -639,6 +639,7 @@ struct BowlContainerView: View {
             case .rumble?: UserDefaults.standard.set(!Rumble.shared.enabled, forKey: Rumble.key)
             case .btSafe?: UserDefaults.standard.set(!Rumble.shared.btSafe, forKey: Rumble.btSafeKey)
             case .hud?: showHUD.toggle()
+            case .drawFix?: setDrawFix(prefsStore.prefs(for: dish.id).drawFix != true)
             case .avoidCamera?: avoidCamera.toggle()
             case .save?: saveNew()
             case .load?: openStates()
@@ -658,12 +659,11 @@ struct BowlContainerView: View {
         if scoopShown { out += [.save, .load] }
         out += PadKind.allCases.map { .kind($0) } + (p.kind == .oneHand ? [.leftHand] : []) + [.size, .opacity, .hidePad] + (dish.isRedBean ? [.keyStrip] : []) + [.labels]
         if p.providesStick() { out.append(.floating) }
-        out.append(.editLayout)
         if prefsStore.prefs(for: dish.id).pad != nil { out.append(.applyAll) }
         out += [.volume] + (dish.knownWeb == .pokerogue ? [.musicRate] : []) + [.mixAudio, .rumble]
         if Rumble.shared.enabled { out += [.rumbleStrength, .btSafe] }
         let syrup = SyrupShelf.forDish(dish)
-        out += (syrup.hides("fps") ? [] : [.fps]) + (syrup.hides("quality") ? [] : [.quality]) + [.hud]
+        out += (syrup.hides("fps") ? [] : [.fps]) + (syrup.hides("quality") ? [] : [.quality]) + [.drawFix, .hud]
         if KeyCapture.anyInputConnected { out.append(.keyMap) }
         out.append(.more)
         return out
@@ -706,7 +706,7 @@ struct BowlContainerView: View {
         GlassBowl(dish: dish, thermometer: thermometer, freezer: freezer, quality: quality, fpsCap: baseFpsCap, webView: $webView, authRequest: $authRequest,
                   paused: !visible, onRestart: restarted, onQuit: { flush(); onClose() },
                   onPageSize: { size in if redBeanPage != size { redBeanPage = size } },
-                  strawScale: dish.isRedBean ? scale : nil,
+                  strawScale: dish.isRedBean ? scale : nil, padShown: padShown,
                   onCredentialField: { host, kind in
                       let w = CredentialWarning(host: host, kind: kind)
                       withAnimation { credentialWarning = w }
@@ -722,6 +722,15 @@ struct BowlContainerView: View {
         let fixedAspect = dish.recipe == .electron || dish.knownWeb == .pokerogue
         guard fixedAspect else { return GameFrame.avoidCameraRect(CGRect(x: 0, y: 0, width: W, height: H), screen: geo.size, aspect: nil) }
         let ins = Self.windowInsets()
+        // 기본 게임 "Bingsu" 는 **자리를 꽉 채운다** — 비율을 맞추는 대신, 게임이 창 비율을 보고
+        // 가게(가운데 108칸)는 그대로 두고 벽과 계산대를 옆으로 늘려 그린다 (세로·가로 모두)
+        if MenuBoardStore.isBuiltIn(dish) {
+            let area = H > W
+                ? Self.portraitArea(W: W, H: H, top: ins.top, padTop: padLayout(full: geo.size, ins: ins)?.topEdge,
+                                    orbInPad: menuButtonPlace == .pad && padShown, padShown: padShown)
+                : Self.landscapeArea(W: W, H: H, orbInPad: menuButtonPlace == .pad && padShown)
+            return GameFrame.avoidCameraRect(area, screen: geo.size, aspect: nil)
+        }
         // 팥빙수 게임은 게임이 정한 창 비율, 그 밖은 16:9
         let aspect = dish.isRedBean && redBeanPage.height > 0 ? redBeanPage.width / redBeanPage.height : 16 / 9
         if H > W {
@@ -743,6 +752,25 @@ struct BowlContainerView: View {
                                      padTop: padShown ? (padTop ?? H) : nil)
     }
 
+    /// 세로 화면에서 게임이 쓸 수 있는 자리 **전부** (눈송이 줄 아래 ~ 패드 윗줄 위).
+    /// 비율을 맞추지 않고 자리를 꽉 채우는 게임(기본 게임)용
+    static func portraitArea(W: CGFloat, H: CGFloat, top: CGFloat, padTop: CGFloat?, orbInPad: Bool, padShown: Bool) -> CGRect {
+        let band = orbInPad ? 8 : chrome
+        let ins = UIEdgeInsets(top: top, left: margin, bottom: margin, right: margin)
+        return GameFrame.portraitArea(size: CGSize(width: W, height: H), insets: ins, band: band,
+                                      padTop: padShown ? (padTop ?? H) : nil)
+    }
+
+    /// 가로 화면에서 게임이 쓸 수 있는 자리 **전부**: 화면을 꽉 채운다.
+    /// 좌우 안전 영역(노치 쪽 62pt)까지 게임이 덮고, 위 띠의 점수·시계가 섬이나 둥근 모서리에 가리지 않게
+    /// **게임이 스스로 글자를 그만큼 들여 쓴다**(페이지가 `env(safe-area-inset-*)` 를 보고 `inset` 으로 넘긴다).
+    /// 눈송이 버튼이 패드 안에 있으면 위도 8pt 만 비운다 (세로 자리와 같은 규칙).
+    /// (가로에서는 패드가 게임 양옆에 겹쳐 뜨므로 패드 자리를 따로 빼지 않는다)
+    static func landscapeArea(W: CGFloat, H: CGFloat, orbInPad: Bool) -> CGRect {
+        let band = orbInPad ? 8 : chrome
+        return CGRect(x: 0, y: band, width: W, height: max(0, H - band))
+    }
+
     /// 가로 화면의 16:9 게임 자리: 높이를 채우고, 양옆 여백이 눈송이 줄보다 좁으면 위에 눈송이 줄을 비워 둔다.
     /// 패드가 없으면(컨트롤러 연결 등) 눈송이 줄을 가리지 않는 한 창의 위아래 가운데에 둔다
     static func landscapeRect(W: CGFloat, H: CGFloat, padShown: Bool = true, aspect: CGFloat = 16 / 9) -> CGRect {
@@ -756,14 +784,13 @@ struct BowlContainerView: View {
         return CGRect(x: (W - gameW) / 2, y: y, width: gameW, height: gameH)
     }
 
-    /// 웹뷰가 페이지에 알릴 크기. 기본 게임(Bingsu)은 세로에서도 가로 화면과 같은 크기로 그려 똑같은 모습을 16:9 자리에 맞게 줄인다
-    /// (2026-10-31 사용자 요청: 세로도 가로와 똑같이). 그 밖의 게임은 자리 크기 그대로
+    /// 웹뷰가 페이지에 알릴 크기. 자리 크기 그대로다 —
+    /// 기본 게임(Bingsu)은 화면을 캔버스 한 장(108×196)으로 그리고 글자 크기도 화면 폭에 맞춰 재므로
+    /// 창이 커지든 작아지든 같은 모습이 나온다 (전에는 세로에서 가로와 같은 크기를 억지로 알려 줬다)
     private func pageSize(_ size: CGSize, rect r: CGRect) -> CGSize {
         // 팥빙수 게임: 웹뷰를 게임이 정한 창 크기로 만들고 자리에 맞게 줄인다 (innerWidth·innerHeight 가 그 값이 되게, 명세 §6)
         if dish.isRedBean { return redBeanPage }
-        guard MenuBoardStore.isBuiltIn(dish), size.height > size.width else { return r.size }
-        let land = Self.landscapeRect(W: size.height, H: size.width).size
-        return land.width > r.width ? land : r.size
+        return r.size
     }
 
     /// 게임 소리(AudioContext)와 무음 모드용 무음 <audio> 를 함께 멈추거나 다시 켠다

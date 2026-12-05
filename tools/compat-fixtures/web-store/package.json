@@ -1,0 +1,6 @@
+{
+  "name": "bingsu-fixture-webstore",
+  "version": "0.5.4",
+  "main": "index.html",
+  "window": { "title": "빙수 시험 웹 저장소", "width": 960, "height": 640, "resizable": false }
+}

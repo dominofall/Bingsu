@@ -110,9 +110,13 @@ final class TeaSpoon {
 /// WCSession 하나. 앱 시작 때 `activate()`. 델리게이트 세 가지를 다 구현해야 워치를 바꿀 때 앱이 죽지 않는다 (연구 8.2 ④)
 final class TeaSpoonLink: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = TeaSpoonLink()
-    /// 설정 "애플워치로 조작" (기본 켬). 끄면 메시지는 받되 버린다
+    /// 설정 "애플워치로 조작" (기본 켬). 끄면 메시지는 받되 버린다.
+    /// 유료 대상이라 잠금 자리(`Plus`)를 거친다 — 베타 동안은 늘 열려 있어 지금 동작은 그대로다 (PLAN 9.0a)
     static let enabledKey = "bingsu.watchController"
-    static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+    static var isEnabled: Bool {
+        guard Plus.isUnlocked(.watchController) else { return false }
+        return UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+    }
 
     @Published private(set) var supported = WCSession.isSupported()
     @Published private(set) var paired = false

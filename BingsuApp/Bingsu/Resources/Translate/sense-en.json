@@ -1,0 +1,120 @@
+{
+ "v": 1,
+ "lang": "en",
+ "_": "다의어·관용구 사전. 번역을 적는 것이 아니라 원문을 같은 언어의 덜 모호한 말로 고친다. 규칙마다 번역기에 넣어 재 보고 좋아진 것만 넣는다",
+ "idioms": {
+  "don't tell me": {
+   "to": "could it really be that",
+   "why": "놀람인데 금지로 직역된다 — \"트레이너라고 말하지 마\" → \"정말 … 일 수 있을까\""
+  },
+  "wasting my breath": {
+   "to": "talking pointlessly",
+   "why": "\"숨을 낭비하는\" → \"무의미하게 말하는\""
+  },
+  "wasting your breath": {
+   "to": "talking pointlessly",
+   "why": "위와 같다"
+  },
+  "waste my breath": {
+   "to": "talk pointlessly",
+   "why": "위와 같다"
+  },
+  "chemistry between": {
+   "to": "bond between",
+   "why": "\"화학 반응\" → \"유대\""
+  },
+  "blow my cover": {
+   "to": "reveal my secret identity",
+   "why": "\"은신처를 폭로\" 로 틀릴 때가 있다"
+  },
+  "blow your cover": {
+   "to": "reveal your secret identity",
+   "why": "위와 같다"
+  },
+  "keep your eyes peeled": {
+   "to": "stay alert",
+   "why": "\"눈을 떼지 마\" → \"경계해\""
+  },
+  "I should not have lost": {
+   "to": "there is no way I lost",
+   "why": "\"졌어야 하지 않았어\" → \"질 리가 없어\""
+  },
+  "last refuge": {
+   "to": "last resort",
+   "why": "\"마지막 피난처\" → \"마지막 수단\""
+  },
+  "to justice": {
+   "to": "to the law",
+   "why": "\"정의에 인도\" → \"법에 인도\""
+  },
+  "Continue on your journey": {
+   "to": "Keep traveling",
+   "why": "명령문이 \"여정 속에서 이어하기\" 라는 명사형으로 나올 때가 있다"
+  }
+ },
+ "senses": {
+  "gym": {
+   "to": "gymnasium",
+   "why": "\"헬스장\" → \"체육관\". 세 가지 맥락에서 모두 확인했다",
+   "notBefore": [
+    "leader",
+    "leaders",
+    "leader's"
+   ]
+  },
+  "deposit": {
+   "to": "put away",
+   "why": "\"입금\" → \"보관/치워둠\". 게임에서는 맡기다"
+  },
+  "giddy": {
+   "to": "excited",
+   "why": "\"어지러워요\" → \"흥분되어\". 들뜬 쪽이 게임에서 흔하다"
+  }
+ },
+ "ambiguous": {
+  "cardinal": [
+   "추기경",
+   "홍관조",
+   "기본적인"
+  ],
+  "knockout": [
+   "굉장한 미인",
+   "쓰러뜨리기"
+  ],
+  "swagger": [
+   "뽐내기",
+   "허세",
+   "당당한 걸음"
+  ],
+  "play": [
+   "놀다",
+   "연주하다",
+   "경기하다"
+  ],
+  "captain": [
+   "대장",
+   "선장",
+   "주장"
+  ],
+  "cover": [
+   "위장",
+   "덮개",
+   "표지"
+  ],
+  "charge": [
+   "돌진",
+   "충전",
+   "요금"
+  ],
+  "bank": [
+   "은행",
+   "강가",
+   "모아둔 것"
+  ],
+  "steed": [
+   "탈것",
+   "말"
+  ]
+ },
+ "_gym": "`Gym Leader` 는 손대지 않는다 — 이미 \"체육관 관장\" 으로 제대로 되고, 바꾸면 나빠졌다"
+}

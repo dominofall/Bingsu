@@ -60,6 +60,8 @@
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>블루투스로 연결하는 게임 컨트롤러를 찾을 때 써요.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>게임이 카메라를 쓰려고 할 때, 허락한 경우에만 그 게임에 카메라를 넘겨줘요.</string>
 	<key>NSLocalNetworkUsageDescription</key>

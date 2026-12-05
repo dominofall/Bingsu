@@ -26,6 +26,8 @@ struct PauseBoard: View {
     var quality: Binding<Quality?>?
     /// 포켓로그만: 배경음악 음질 (nil 이면 그 줄을 숨긴다)
     var musicRate: Binding<MusicRate?>? = nil
+    /// 3D 그리기 가속 (웹 계열 게임만, RPG Maker XP·VX 는 nil)
+    var drawFix: Binding<Bool>? = nil
     /// 이번 실행의 화질 (웹뷰를 만들 때 정해짐)
     let runningQuality: Quality
     @Binding var showHUD: Bool
@@ -170,15 +172,11 @@ struct PauseBoard: View {
             }
 
             group("조작", wide: wide) {
-                HStack(spacing: 6) {
-                    ForEach(PadKind.allCases, id: \.self) { k in
-                        Button { setPad(with { $0.kind = k }) } label: { PadKindThumb(kind: k, on: pad.kind == k) }
-                            .buttonStyle(.plain)
-                            .focusRing(focus == .kind(k), .rounded(13)).id(PauseItem.kind(k))
-                            .accessibilityLabel("패드 종류 \(k.label)")
-                            .accessibilityAddTraits(pad.kind == k ? .isSelected : [])
-                    }
-                }
+                // 레이아웃 칸 (docs/pad-system/DESIGN.md): 누르면 바로 바뀌고, 아래 줄에 추가·배치 편집·공유 (사용자 2026-12-05)
+                PadLayoutStrip(prefs: Binding(get: { pad }, set: { setPad($0) }), target: .dish(dish.id),
+                               targetTitle: "\(dish.title)에만 적용돼요", onEdit: onEditLayout,
+                               focusKind: { if case .kind(let k)? = focus { return k }; return nil }())
+                    .id(PauseItem.kind(.simple))
                 if pad.kind == .oneHand {
                     if landscape { note("한손은 세로로 들었을 때 쓰여요. 가로에서는 기본 배치로 보여요.") }
                     toggle("왼손으로 쓰기", sub: "버튼을 왼쪽 엄지 쪽으로 옮겨요", isOn: Binding(get: { pad.leftHanded }, set: { v in setPad(with { $0.leftHanded = v }) }), item: .leftHand)
@@ -194,16 +192,6 @@ struct PauseBoard: View {
                 if pad.providesStick() {
                     toggle("움직이는 스틱", isOn: Binding(get: { pad.floatingStick }, set: { v in setPad(with { $0.floatingStick = v }) }), item: .floating)
                 }
-                if let onEditLayout {
-                    Button(action: onEditLayout) {
-                        HStack { Label("배치 편집", systemImage: "hand.draw"); Spacer(); Image(systemName: "chevron.right").font(.footnote) }
-                            .font(.subheadline)
-                    }
-                    .tint(Palette.accent)
-                    .focusRing(focus == .editLayout).id(PauseItem.editLayout)
-                }
-                SkinPicker(prefs: Binding(get: { pad }, set: { setPad($0) }), showsManage: false, compact: true)
-                    .accessibilityLabel("스킨")
                 HStack(alignment: .firstTextBaseline) {
                     Text(padFollowsGlobal ? "모든 게임 설정을 쓰는 중이에요. 바꾸면 이 게임에만 저장돼요." : "이 게임에만 적용 중이에요.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -245,6 +233,7 @@ struct PauseBoard: View {
                         note("화질은 게임을 다시 열 때 바뀌어요.")
                     }
                 }
+                if let drawFix { toggle("3D 그리기 가속", sub: "버그가 발생할 수 있습니다", isOn: drawFix, item: .drawFix) }
                 toggle("성능 표시", isOn: $showHUD, item: .hud)
             }
 
@@ -382,7 +371,7 @@ struct PauseBoard: View {
 /// 일시정지 화면에서 컨트롤러 초점이 갈 수 있는 것들 (위에서 아래 순서)
 enum PauseItem: Hashable {
     case resume, home, close, avoidCamera, save, load, kind(PadKind), editLayout, keyboard, keyMap, leftHand, size, opacity, hidePad, keyStrip, labels, floating, applyAll
-    case volume, musicRate, mixAudio, rumble, rumbleStrength, btSafe, fps, quality, hud, more
+    case volume, musicRate, mixAudio, rumble, rumbleStrength, btSafe, fps, quality, drawFix, hud, more
 }
 
 /// 패드 종류 고르기 칸 (이름만)

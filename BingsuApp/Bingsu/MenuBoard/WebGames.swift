@@ -17,8 +17,11 @@ struct WebGameEntry: Codable, Equatable {
 enum WebGames {
     enum AddError: LocalizedError {
         case emptyTitle, badURL, notHTTPS, hasCredentials, localHost, duplicate(String)
+        /// 게임 수 한도 (유료, PLAN 9.0a)
+        case gameLimit
         var errorDescription: String? {
             switch self {
+            case .gameLimit: return Plus.gameLimitMessage
             case .emptyTitle: return "이름을 적어 주세요"
             case .badURL: return "주소 형식이 아니에요. 예: https://example.com/game"
             case .notHTTPS: return "https:// 로 시작하는 주소만 넣을 수 있어요"

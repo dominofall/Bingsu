@@ -11,6 +11,9 @@ struct SaveFilesView: View {
 
     let dish: Dish
     var start: Start?
+    /// 게임 중 일시정지 › 이 게임 설정에서 연 화면인가. 게임을 끝내면 이 화면도 함께 닫히므로,
+    /// 그때는 목록(`MenuBoardView`)이 세이브 파일 화면을 다시 열어 준다
+    var inGame = false
     @State private var started = false
     @StateObject private var model: FreezerModel
     @ObservedObject private var door = SaveDoor.shared
@@ -21,10 +24,20 @@ struct SaveFilesView: View {
     @State private var showPicker = false
     @State private var pendingReplace: PickedSave?
     @State private var inserting: PickedSave?
+    /// 게임이 켜져 있어 멈춘 일. "끝내고 넣기"를 고르면 게임을 끝낸 뒤 이어서 한다
+    @State private var quitAsk: QuitAsk?
 
-    init(dish: Dish, start: Start? = nil) {
+    /// 게임을 끝낸 뒤에 할 일
+    private struct QuitAsk: Identifiable {
+        let id = UUID()
+        let then: Then
+        enum Then { case insert, replace(IceCube), remove(IceCube) }
+    }
+
+    init(dish: Dish, start: Start? = nil, inGame: Bool = false) {
         self.dish = dish
         self.start = start
+        self.inGame = inGame
         _model = StateObject(wrappedValue: FreezerModel(dish: dish))
     }
 
@@ -34,7 +47,7 @@ struct SaveFilesView: View {
         List {
             if running {
                 Section {
-                    Label("게임이 켜져 있어 세이브 파일을 바꾸거나 지울 수 없어요. 게임을 끝낸 뒤에 해 주세요.", systemImage: "exclamationmark.circle")
+                    Label("게임이 켜져 있어요. 세이브 파일을 넣거나 바꾸거나 지우려면 게임을 먼저 끝내야 해요 — 누르면 끝낼지 물어봐요.", systemImage: "exclamationmark.circle")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -68,8 +81,8 @@ struct SaveFilesView: View {
             }
 
             Section {
-                Button { replaceTarget = nil; pick() } label: { Label("PC 세이브 넣기", systemImage: "square.and.arrow.down") }
-                    .disabled(running)
+                // 게임이 켜져 있어도 눌리게 두고 "끝내고 넣을까요?"를 묻는다 (회색으로 막아 두면 왜 안 되는지 보이지 않는다)
+                Button { askOrRun(.insert) } label: { Label("PC 세이브 넣기", systemImage: "square.and.arrow.down") }
                 if cubes.count > 1 {
                     Button { export(IceCubes.exportAll(cubes, dish: dish)) } label: {
                         Label("모두 PC로 내보내기 (zip)", systemImage: "square.and.arrow.up.on.square")
@@ -98,7 +111,8 @@ struct SaveFilesView: View {
             // 시트가 다 뜬 뒤에 선택기를 띄운다 (뜨는 중에 띄우면 iPad 에서 무시될 때가 있다)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 switch start {
-                case .pick: replaceTarget = nil; pick()
+                // 게임이 켜져 있으면 파일부터 고르게 하지 않고 먼저 묻는다 (고르고 나서 막히면 헛수고가 된다)
+                case .pick: askOrRun(.insert)
                 case .export:
                     if cubes.isEmpty { model.notice = .init(title: "내보낼 세이브가 없어요", message: "게임에서 한 번 저장한 뒤에 내보낼 수 있어요.") }
                     else { export(IceCubes.exportAll(cubes, dish: dish)) }
@@ -120,6 +134,14 @@ struct SaveFilesView: View {
             Button("취소", role: .cancel) {}
         } message: { p in
             Text("고른 파일(\(p.name))로 바꿔요. 지금 저장 데이터는 먼저 백업해 둬요.")
+        }
+        // 게임이 켜져 있을 때: 막지 않고 끝낼지 묻는다
+        .alert("‘\(dish.title)’을(를) 끝낼까요?",
+               isPresented: Binding(get: { quitAsk != nil }, set: { if !$0 { quitAsk = nil } }), presenting: quitAsk) { ask in
+            Button(Self.quitAction(ask.then), role: .destructive) { quitThenRun(ask.then) }
+            Button("취소", role: .cancel) {}
+        } message: { ask in
+            Text(quitMessage(ask.then))
         }
         .sheet(item: $inserting) { p in
             SaveInsertSheet(picked: p, suggestions: p.suggestions) { message in
@@ -160,21 +182,75 @@ struct SaveFilesView: View {
                 }
             }
             Button { export(IceCubes.exportAll([c], dish: dish)) } label: { Label("PC로 내보내기", systemImage: "square.and.arrow.up") }
-            if !running {
-                Button { replaceTarget = c; pick() } label: { Label("PC 세이브로 바꾸기", systemImage: "arrow.left.arrow.right") }
-                if !c.isSnapshot && !starred(c) {
-                    Button(role: .destructive) { deleting = c } label: { Label("지우기", systemImage: "trash") }
-                }
+            // 게임이 켜져 있어도 보여 주고, 누르면 끝낼지 묻는다
+            Button { askOrRun(.replace(c)) } label: { Label("PC 세이브로 바꾸기", systemImage: "arrow.left.arrow.right") }
+            if !c.isSnapshot && !starred(c) {
+                Button(role: .destructive) { askOrRun(.remove(c)) } label: { Label("지우기", systemImage: "trash") }
             }
         } label: { SaveFileRow(cube: c, dish: dish, label: IceCubes.label(c, dish: dish)) }
             .foregroundStyle(.primary)
             .swipeActions {
                 if !c.isSnapshot && !starred(c) {
-                    Button(role: .destructive) { deleting = c } label: { Label("지우기", systemImage: "trash") }
+                    Button(role: .destructive) { askOrRun(.remove(c)) } label: { Label("지우기", systemImage: "trash") }
                         .tint(.red)
-                        .disabled(running)
                 }
             }
+    }
+
+    // MARK: 게임이 켜져 있을 때 — 끝내고 이어서 하기
+
+    /// 알림의 확인 단추 글자
+    private static func quitAction(_ then: QuitAsk.Then) -> String {
+        switch then {
+        case .insert: return "끝내고 넣기"
+        case .replace: return "끝내고 바꾸기"
+        case .remove: return "끝내고 지우기"
+        }
+    }
+
+    private func quitMessage(_ then: QuitAsk.Then) -> String {
+        let verb: String
+        switch then {
+        case .insert: verb = "넣으려면"
+        case .replace: verb = "바꾸려면"
+        case .remove: verb = "지우려면"
+        }
+        var text = "세이브 파일을 \(verb) 게임을 먼저 끝내야 해요. 게임 안에서 저장하지 않은 진행은 사라져요."
+        // RPG Maker XP 엔진은 한 프로세스에 한 번만 켤 수 있다 (BrassBowl)
+        if dish.recipe == .mkxp { text += " 이 게임은 끝낸 뒤 빙수를 다시 열어야 다시 할 수 있어요." }
+        return text
+    }
+
+    /// 게임이 켜져 있으면 먼저 묻고, 꺼져 있으면 바로 한다
+    private func askOrRun(_ then: QuitAsk.Then) {
+        if running { quitAsk = QuitAsk(then: then) } else { run(then) }
+    }
+
+    private func run(_ then: QuitAsk.Then) {
+        switch then {
+        case .insert: replaceTarget = nil; pick()
+        case .replace(let c): replaceTarget = c; pick()
+        case .remove(let c): deleting = c
+        }
+    }
+
+    /// "끝내고 …": 게임을 끝내 달라고 목록에 부탁하고, 끝난 뒤 하려던 일을 잇는다.
+    /// 게임 중에 연 화면은 게임과 함께 닫히므로, 그때는 목록이 세이브 파일 화면을 다시 열어 준다
+    private func quitThenRun(_ then: QuitAsk.Then) {
+        if inGame {
+            var pickAfter = false
+            if case .insert = then { pickAfter = true }
+            return SaveDoor.shared.requestQuit(dish, reopenSaves: true, pickAfter: pickAfter)
+        }
+        SaveDoor.shared.requestQuit(dish)
+        // 목록이 게임을 끝낼 때까지 한 박자 기다린다
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard !running else {
+                return model.notice = .init(title: "게임을 끝내지 못했어요",
+                                            message: "게임 목록으로 나가 아래 띠의 \"종료\"로 끝낸 뒤에 다시 해 주세요.")
+            }
+            run(then)
+        }
     }
 
     private func reload() {
@@ -258,7 +334,8 @@ struct SaveFilesView: View {
 /// 게임 목록 › 길게 누르기 › 세이브 가져오기·내보내기: 세이브 파일 화면을 시트로 열고 곧바로 선택기·저장 창을 띄운다
 struct SaveFilesSheet: View {
     let dish: Dish
-    let start: SaveFilesView.Start
+    /// nil 이면 화면만 연다 ("끝내고 바꾸기·지우기"로 게임을 끝낸 뒤 다시 열 때)
+    var start: SaveFilesView.Start?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -324,11 +401,16 @@ struct SaveInsertSheet: View {
     /// 닫을 때. 알림(넣었어요·실패)이 있으면 넘긴다
     var onDone: (FreezerModel.Notice?) -> Void
 
+    @ObservedObject private var door = SaveDoor.shared
     @State private var choice: IceCubes.Suggestion.ID?
     @State private var slot = ""
     @State private var error: String?
+    /// 고른 게임이 켜져 있을 때 "끝내고 넣을까요?"
+    @State private var askQuit = false
 
     private var chosen: IceCubes.Suggestion? { suggestions.first { $0.id == choice } ?? suggestions.first }
+    /// 넣을 게임이 켜져 있는가 (설정 › 저장 데이터 관리에서 들어오면 여기서 처음 걸린다)
+    private var running: Bool { chosen.map { door.isRunning($0.dish) } ?? false }
     private var slots: [String] { chosen.map(IceCubes.slots(for:)) ?? [] }
     private var replaces: Bool {
         guard let c = chosen else { return false }
@@ -369,6 +451,13 @@ struct SaveInsertSheet: View {
                         Text("슬롯")
                     }
                 }
+                if running, let c = chosen {
+                    Section {
+                        Label("‘\(c.dish.title)’이(가) 켜져 있어요. 넣으려면 게임을 먼저 끝내야 해요.", systemImage: "exclamationmark.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Section {
                 } footer: {
                     Text(replaces ? "같은 이름 세이브를 이 파일로 바꿔요. 지금 저장 데이터는 먼저 백업해 둬요."
@@ -382,7 +471,16 @@ struct SaveInsertSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("취소") { onDone(nil) } }
-                ToolbarItem(placement: .confirmationAction) { Button(replaces ? "바꾸기" : "넣기") { insert() }.disabled(chosen == nil) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(replaces ? "바꾸기" : "넣기") { if running { askQuit = true } else { insert() } }
+                        .disabled(chosen == nil)
+                }
+            }
+            .alert("‘\(chosen?.dish.title ?? "")’을(를) 끝낼까요?", isPresented: $askQuit) {
+                Button("끝내고 넣기", role: .destructive) { quitThenInsert() }
+                Button("취소", role: .cancel) {}
+            } message: {
+                Text(quitMessage)
             }
             .onAppear { if slot.isEmpty { slot = suggestions.first?.slot ?? "" } }
         }
@@ -392,6 +490,25 @@ struct SaveInsertSheet: View {
     private func display(_ s: String) -> String {
         let u = RedBeanSchemeHandler.userDataFolder + "/"
         return s.hasPrefix(u) ? String(s.dropFirst(u.count)) : s
+    }
+
+    private var quitMessage: String {
+        var text = "세이브 파일을 넣으려면 게임을 먼저 끝내야 해요. 게임 안에서 저장하지 않은 진행은 사라져요."
+        if chosen?.dish.recipe == .mkxp { text += " 이 게임은 끝낸 뒤 빙수를 다시 열어야 다시 할 수 있어요." }
+        return text
+    }
+
+    /// 게임을 끝내 달라고 목록에 부탁하고, 끝난 뒤 넣는다 (이 시트는 게임 화면과 떨어져 있어 그대로 남는다)
+    private func quitThenInsert() {
+        guard let c = chosen else { return }
+        SaveDoor.shared.requestQuit(c.dish)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard !door.isRunning(c.dish) else {
+                error = "게임을 끝내지 못했어요. 게임 목록으로 나가 아래 띠의 \"종료\"로 끝낸 뒤에 다시 해 주세요."
+                return
+            }
+            insert()
+        }
     }
 
     private func insert() {
@@ -473,7 +590,7 @@ struct SaveImportGuideView: View {
                 note("같은 게임, 같은 버전의 세이브여야 해요. 버전이나 패치가 다르면 깨질 수 있어요.")
                 note("zip 파일은 파일 앱에서 눌러 먼저 풀고, 안의 세이브 파일을 하나씩 골라요.")
                 note("넣거나 바꾸기 전에 지금 저장 데이터를 자동으로 백업해 둬요. 잘못 넣었으면 백업에서 되돌려요.")
-                note("게임이 켜져 있으면 넣을 수 없어요. 게임을 끝낸 뒤에 넣어요.")
+                note("게임이 켜져 있으면 먼저 끝내야 넣을 수 있어요. \"PC 세이브 넣기\"를 누르면 끝낼지 물어봐요.")
             } header: {
                 Text("알아 둘 것")
             }

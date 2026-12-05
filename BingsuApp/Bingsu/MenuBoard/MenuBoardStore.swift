@@ -76,6 +76,9 @@ final class MenuBoardStore: ObservableObject {
     init() {
         refresh()
         WebStoreID.adoptLegacyOnce(keys: dishes.map(WebStoreID.key(for:)))
+        // 가상 패드: 예전 배치를 패드로 옮긴다 (docs/pad-system/DESIGN.md, 기기 종류마다 한 번)
+        PadLibrary.shared.migrateIfNeeded(titles: Dictionary(dishes.map { (DishPrefsStore.safeName($0.id), $0.title) },
+                                                             uniquingKeysWith: { a, _ in a }))
         Self.emptyLeftoverTrash()
     }
 
@@ -96,8 +99,18 @@ final class MenuBoardStore: ObservableObject {
         dishes = found + [Self.sampleDish].compactMap { $0 } + Self.deliveryDishes + WebGames.load().compactMap(\.dish)
     }
 
+    /// 사용자가 넣은 게임 수 (기본 게임은 빼고). 유료 한도(`Plus.freeGameLimit`) 판단용 —
+    /// 가져온 게임 폴더와 주소로 넣은 웹 게임을 센다 (PLAN 9.0a)
+    static var addedGameCount: Int {
+        let items = (try? FileManager.default.contentsOfDirectory(at: gamesDir, includingPropertiesForKeys: nil)) ?? []
+        let folders = items.filter { !$0.lastPathComponent.hasPrefix(".") && !$0.lastPathComponent.hasSuffix(Delivery.oldSuffix) }
+        return folders.count + WebGames.load().count
+    }
+
     /// 주소로 웹 게임 추가 (검증은 WebGames.makeEntry)
     func addWebGame(title: String, url: String) throws {
+        // 유료 한도(9.0a): 10개까지 무료. 베타 동안은 잠금이 열려 있어 걸리지 않는다
+        guard Plus.canAddGame(current: Self.addedGameCount) else { throw WebGames.AddError.gameLimit }
         let entry = try WebGames.makeEntry(title: title, url: url, existing: dishes)
         var list = WebGames.load()
         list.append(entry)
@@ -167,6 +180,7 @@ final class MenuBoardStore: ObservableObject {
         // 게임 폴더는 파일이 수만 개라 바로 지우면 화면이 몇 초 멈춘다 → 숨김 이름으로 바꿔(즉시) 목록에서 빼고, 실제 지우기는 뒤에서
         let base = dish.location.deletingLastPathComponent()
         Topping.forget(dish.id)   // 적용한 패치의 기록·원본 백업
+        JamShelf.remove(dish.id)  // 번역 사전 (게임이 없어지면 원문 키도 뜻이 없다)
         for folder in [dish.location, base.appendingPathComponent(dish.id + Delivery.oldSuffix, isDirectory: true)] {
             let trash = base.appendingPathComponent(Self.trashPrefix + UUID().uuidString, isDirectory: true)
             if (try? FileManager.default.moveItem(at: folder, to: trash)) == nil { continue }

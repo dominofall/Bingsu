@@ -14,11 +14,20 @@ struct PadPrefs: Codable, Equatable {
     var skin: String? = nil
     /// 사용자 배치. 키 `<phone|pad>.<landscape|portrait>.<kind>`, 없는 키는 기본 배치 (빌드 24 에서 더함)
     var layouts: [String: PadArrangement]? = nil
+    /// 가리키는 패드 id (docs/pad-system/DESIGN.md, 2026-12-05). `bingsu.<종류>` = 빙수 기본, 그 밖 = 내 패드(`PadLibrary`).
+    /// nil = 예전 방식(kind + layouts 그대로). 전역에서 nil 이면 아직 고른 적 없음 → 게임에 맞는 배치 규칙
+    var pad: String? = nil
 
     var effectiveSkin: String { skin ?? SpoonSkin.defaultID }
 
     /// 전역 설정 키 (SettingsView·BowlContainerView 의 @AppStorage 와 같은 이름)
-    static let skinKey = "spoon.skin", layoutsKey = "spoon.layouts"
+    static let skinKey = "spoon.skin", layoutsKey = "spoon.layouts", kindKey = "spoon.kind", padKey = "spoon.pad"
+
+    /// 사용자가 설정 › 가상 패드에서 종류를 한 번이라도 골랐는가. 고른 적이 없으면 게임에 맞는 배치를
+    /// 게임마다 규칙이 정한다 (`CutlerySet.suggestedKind(for:)`). 한 번 고르면 그 값이 모든 게임에 쓰인다
+    static var globalKindChosen: Bool {
+        UserDefaults.standard.string(forKey: kindKey) != nil || UserDefaults.standard.string(forKey: padKey) != nil
+    }
 
     func arrangement(idiom: UIUserInterfaceIdiom, landscape: Bool) -> PadArrangement? {
         layouts?[PadArrangement.key(idiom: idiom, landscape: landscape, kind: kind)]
@@ -46,6 +55,7 @@ struct PadPrefs: Codable, Equatable {
         d.set(p.haptics, forKey: "spoon.haptics"); d.set(p.leftHanded, forKey: "spoon.leftHanded")
         if let s = p.skin { d.set(s, forKey: skinKey) } else { d.removeObject(forKey: skinKey) }
         d.set(encodeLayouts(p.layouts), forKey: layoutsKey)
+        if let id = p.pad { d.set(id, forKey: padKey) } else { d.removeObject(forKey: padKey) }
     }
 
     /// 전역 `spoon.layouts` 의 JSON. 비었으면 nil (키를 지움)
@@ -77,6 +87,7 @@ struct PadPrefs: Codable, Equatable {
         p.leftHanded = d.bool(forKey: "spoon.leftHanded")
         if let s = d.string(forKey: skinKey), !s.isEmpty { p.skin = s }
         p.layouts = decodeLayouts(d.data(forKey: layoutsKey))
+        if let id = d.string(forKey: padKey), !id.isEmpty { p.pad = String(id.prefix(64)) }
         return p
     }
 }
@@ -99,6 +110,7 @@ extension PadPrefs {
             let out = l.compactMapValues(\.value).filter { PadArrangement.isValidKey($0.key) }
             layouts = out.isEmpty ? nil : out
         }
+        pad = (try? c.decodeIfPresent(String.self, forKey: .pad)).flatMap { $0 }.map { String($0.prefix(64)) }
     }
 }
 
@@ -112,6 +124,8 @@ struct DishPrefs: Codable, Equatable {
     var playInSilent: Bool?       // 무음 모드에서도 소리 재생. nil = 설정 › 소리·진동의 값 (빌드 21 에서 더함, 예전 파일엔 없음 → nil)
     var musicRate: MusicRate?     // 포켓로그 배경음악 음질. nil = 절약(24kHz) (빌드 23 에서 더함, 예전 파일엔 없음 → nil)
     var audioCache: Bool?         // 포켓로그 소리·그림·JSON 을 기기에 저장해 다시 받지 않기. nil = 켬 (2026-11-01 사용자 결정: 설정에서 끌 수 있게)
+    /// 일시정지 › 3D 그리기 가속 (BowlScripts.drawFix): 화면 캔버스를 읽어 와 다시 덮는 그리기를 줄인다. nil = 끔 (개발 중이라 원하는 사람만 켠다, 사용자 2026-12-05)
+    var drawFix: Bool?
     var allowOnline: Bool?        // 기기 안 게임(RPG Maker·Electron·MV·MZ, 웹 계열은 빌드 45 부터)의 온라인 접속 허용. nil = 켬 (2026-10-31 사용자 결정: 기본 온라인. 빌드 22 에서 더함, 예전 파일엔 없음 → nil)
     var rubyOverride: String?     // RPG Maker 게임의 Ruby 버전 "18"/"19"/"31". nil = 자동 (빌드 26 에서 더함, 예전 파일엔 없음 → nil). 설정 화면에서 뺐고 더는 읽지 않음 — 저장 파일 호환 때문에 남겨 둠
     var rtpNoticeShown: Bool?     // RTP 가 필요하다는 안내를 이 게임에서 한 번 보였다 (빌드 26)
@@ -126,6 +140,15 @@ struct DishPrefs: Codable, Equatable {
     /// 웹 게임에 준 권한 "camera"·"microphone"·"motion" → 허용/거부. 없는 항목 = 게임이 요청할 때 묻는다 (빌드 45 보안 3차, 예전 파일엔 없음 → nil).
     /// 게임 자신의 주소에서 온 요청만 기억한다. 게임 안의 다른 사이트 창이 요청하면 늘 묻고 기억하지 않는다
     var media: [String: Bool]?
+    /// RPG Maker(BrassBowl) 게임에서 빙수 보조 훅(빠른 저장·세이브 카드·좌표 방어·진동·두벌식 자동 키보드·방 열기)을 끄고 순정으로 실행.
+    /// nil/false = 켬(기본), true = 끔. 미지의 팬게임/패치와 스크립트가 충돌할 때의 탈출구 (빌드 56)
+    var disableHelperHooks: Bool?
+    /// 이 게임의 번역 설정(`Jam/JamDict.swift`). nil = 끔(기본) — 켜기·원문 언어·어투·원문 병기.
+    /// 사전 자체는 `Application Support/Translate/<id>.json` 에 따로 있다 (빌드 61 에서 더함, 예전 파일엔 없음 → nil)
+    var jam: JamPrefs?
+    /// 웹 게임의 WebKit 그림 겹침 보정(BowlScripts.canvasSnapshot)을 끈다. nil/false = 켬(기본), true = 끔.
+    /// 보정이 다른 게임과 충돌할 때의 탈출구 (레조넌스 빔 두 갈래, 2026-11-28)
+    var disableCanvasSnapshot: Bool?
 
     /// 실제로 쓸 조작 방식: 직접 고른 값 → 보정 파일(Syrup, both = 터치) → 판별 값. 새 모양 Electron·NW.js 게임이 아니면 nil
     func effectiveInputStyle(_ dish: Dish) -> ElectronInfo.InputStyle? {
@@ -193,8 +216,28 @@ final class DishPrefsStore: ObservableObject {
 
     func prefs(for id: String) -> DishPrefs { all[Self.safeName(id)] ?? DishPrefs() }
 
-    /// 실제로 쓸 패드 설정: 게임별 값이 있으면 그것, 없으면 전역
-    func effectivePad(for id: String) -> PadPrefs { all[Self.safeName(id)]?.pad ?? PadPrefs.global() }
+    /// 실제로 쓸 패드 설정: 게임별 값이 있으면 그것, 없으면 전역. 가리키는 패드를 풀어서 (`PadLibrary.resolve`)
+    func effectivePad(for id: String) -> PadPrefs { PadLibrary.shared.resolve(storedPad(for: id)) }
+    /// 저장된 그대로 (패드 id 를 풀지 않은 값): 게임별 값이 있으면 그것, 없으면 전역
+    func storedPad(for id: String) -> PadPrefs { all[Self.safeName(id)]?.pad ?? PadPrefs.global() }
+    /// 이 게임에만 패드 설정을 쓴다. `p` 는 풀린 값 (화면에서 바꾼 것), 패드 쪽 값은 패드에 들어간다
+    func setPad(_ p: PadPrefs, for id: String) {
+        let stored = PadLibrary.shared.absorb(p, into: storedPad(for: id))
+        update(id) { $0.pad = stored }
+    }
+
+    /// 게임을 켤 때 쓰는 패드 설정. 고른 값이 없으면 **게임에 맞는 배치**로 연다 (2026-11-26 규칙):
+    /// 이 게임 설정 › 전역에서 사용자가 고른 종류 › 게임별 규칙(`CutlerySet.suggestedKind(for:)`) › 기본.
+    /// 종류만 규칙이 정하고 크기·투명도·스킨 같은 값은 그대로 쓴다
+    func effectivePad(for dish: Dish) -> PadPrefs {
+        var p = effectivePad(for: dish.id)
+        guard all[Self.safeName(dish.id)]?.pad == nil, !PadPrefs.globalKindChosen else { return p }
+        let want = CutlerySet.suggestedKind(for: dish)
+        // 트리거를 쓰는 게임인데 사용자가 배치 편집에서 LT·RT 를 이미 더했으면 그 배치를 그대로 쓴다 (종류가 아니라 배치로 판단)
+        if want == .standard, p.providesTriggers() { return p }
+        p.kind = want
+        return p
+    }
 
     func coverURL(for id: String) -> URL? {
         guard let f = all[Self.safeName(id)]?.coverFile else { return nil }

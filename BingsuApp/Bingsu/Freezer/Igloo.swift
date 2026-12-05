@@ -51,10 +51,19 @@ protocol IglooShelf {
     func classify(_ error: Error) -> IglooShelfError
     /// 동기화 한 번을 시작하기 전에 클라우드 목록을 새로 본다 (Drive). iCloud 는 할 일 없음
     func refresh() throws
+    /// 클라우드가 숨겨 둔 다른 버전들의 내용 (iCloud: 두 기기가 따로 올려 부딪친 `NSFileVersion` 충돌 버전). 없으면 []
+    func conflictVersions(_ path: String, maxBytes: Int) -> [Data]
+    /// 숨은 버전을 정리한다 (사용자가 고른 뒤)
+    func resolveConflicts(_ path: String) throws
+    /// 이 기기에서 쓴 파일이 아직 서버에 닿지 않았는가 (오프라인 등)
+    func isPendingUpload(_ path: String) -> Bool
 }
 
 extension IglooShelf {
     func refresh() throws {}
+    func conflictVersions(_ path: String, maxBytes: Int) -> [Data] { [] }
+    func resolveConflicts(_ path: String) throws {}
+    func isPendingUpload(_ path: String) -> Bool { false }
 }
 
 extension Data {
@@ -77,7 +86,8 @@ extension IglooShelfError {
     }
 }
 
-enum IglooError: Error { case tooLarge, badPayload }
+/// `notCurrent`: iCloud 사본이 최신이 아니다(더 새 버전을 받는 중). 옛 사본으로 판단하지 않게 읽기를 멈춘다
+enum IglooError: Error { case tooLarge, badPayload, plusLocked, notCurrent }
 
 /// iCloud Documents 선반. `real == false` 면 BINGSU_FAKE_ICLOUD 로컬 폴더(시뮬레이터 검증용)라 iCloud API 를 부르지 않는다.
 struct ICloudShelf: IglooShelf {
@@ -89,27 +99,40 @@ struct ICloudShelf: IglooShelf {
 
     private func url(_ path: String) -> URL { documents.appendingPathComponent(path) }
 
-    /// iCloud 에만 있고 기기에 아직 없는 파일이면 받기를 시작하고 잠깐 기다린다
-    private func ensureDownloaded(_ u: URL) {
-        guard real else { return }
+    #if DEBUG
+    /// 가짜 iCloud(시뮬레이터)에서 iCloud 상태 흉내: `<파일>.stale` = 최신 아님, `<파일>.pending` = 아직 안 올라감,
+    /// `<파일>.versions/*.json` = 숨은 충돌 버전. 진짜 iCloud 에서는 보지 않는다
+    private func fake(_ path: String, _ suffix: String) -> URL { url(path + suffix) }
+    #endif
+
+    /// iCloud 에만 있거나 더 새 버전이 서버에 있는 파일이면 받기를 시작하고 잠깐 기다린다.
+    /// 끝내 최신이 되지 않으면 false — 이 기기의 사본이 옛것이니 그것으로 판단하면 안 된다
+    @discardableResult
+    private func ensureDownloaded(_ u: URL) -> Bool {
+        guard real else { return true }
         let fm = FileManager.default
         let placeholder = u.deletingLastPathComponent().appendingPathComponent("." + u.lastPathComponent + ".icloud")
-        guard fm.fileExists(atPath: u.path) || fm.fileExists(atPath: placeholder.path) else { return }
+        guard fm.fileExists(atPath: u.path) || fm.fileExists(atPath: placeholder.path) else { return true }
         func current() -> Bool {
             var v = u; v.removeAllCachedResourceValues()
             guard fm.fileExists(atPath: v.path) else { return false }
             let s = try? v.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus
             return s == nil || s == .current
         }
-        if current() { return }
+        if current() { return true }
         try? fm.startDownloadingUbiquitousItem(at: u)
         let deadline = Date().addingTimeInterval(Self.downloadTimeout)
         while !current() && Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
+        return current()
     }
 
     func read(_ path: String, maxBytes: Int) throws -> Data? {
         let u = url(path)
-        ensureDownloaded(u)
+        // 옛 사본으로 "클라우드는 그대로" 라고 판단하면 다른 기기의 새 진행을 덮어쓴다 (2026-12-04 연동 문의)
+        guard ensureDownloaded(u) else { throw IglooError.notCurrent }
+        #if DEBUG
+        if !real, FileManager.default.fileExists(atPath: fake(path, ".stale").path) { throw IglooError.notCurrent }
+        #endif
         var result: Result<Data?, Error> = .success(nil)
         var cerr: NSError?
         NSFileCoordinator().coordinate(readingItemAt: u, options: [], error: &cerr) { r in
@@ -166,6 +189,51 @@ struct ICloudShelf: IglooShelf {
         }
         if let cerr { throw cerr }
         if let rerr { throw rerr }
+    }
+
+    /// 두 기기가 서로 모르고 올린 버전. iCloud 는 그중 하나를 '현재'로 두고 나머지를 여기 숨긴다
+    func conflictVersions(_ path: String, maxBytes: Int) -> [Data] {
+        #if DEBUG
+        if !real {
+            let dir = fake(path, ".versions")
+            let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            return files.filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }.compactMap { try? Data(contentsOf: $0) }
+        }
+        #endif
+        guard real else { return [] }
+        let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: url(path)) ?? []
+        return versions.compactMap { v in
+            guard let size = try? v.url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxBytes else { return nil }
+            return try? Data(contentsOf: v.url)
+        }
+    }
+
+    func resolveConflicts(_ path: String) throws {
+        #if DEBUG
+        if !real { try? FileManager.default.removeItem(at: fake(path, ".versions")); return }
+        #endif
+        guard real else { return }
+        let u = url(path)
+        var rerr: Error?
+        var cerr: NSError?
+        NSFileCoordinator().coordinate(writingItemAt: u, options: [], error: &cerr) { w in
+            do {
+                try NSFileVersion.removeOtherVersionsOfItem(at: w)
+                for v in NSFileVersion.unresolvedConflictVersionsOfItem(at: w) ?? [] { v.isResolved = true }
+            } catch { rerr = error }
+        }
+        if let cerr { throw cerr }
+        if let rerr { throw rerr }
+    }
+
+    func isPendingUpload(_ path: String) -> Bool {
+        #if DEBUG
+        if !real { return FileManager.default.fileExists(atPath: fake(path, ".pending").path) }
+        #endif
+        guard real else { return false }
+        var u = url(path); u.removeAllCachedResourceValues()
+        guard FileManager.default.fileExists(atPath: u.path) else { return false }
+        return (try? u.resourceValues(forKeys: [.ubiquitousItemIsUploadedKey]))?.ubiquitousItemIsUploaded == false
     }
 
     /// iCloud 는 내용 해시를 주지 않는다: 이미 내려와 있는 파일이면 직접 계산 (16MB 이하만)
@@ -229,6 +297,9 @@ struct IglooSide: Equatable {
     var device: String
     var savedAt: Date
     var playSeconds: Double?
+    /// 게임 폴더를 마지막으로 바꾼 시각 (epoch ms). 게임을 새 버전으로 바꾸면 값이 바뀐다.
+    /// 두 쪽 값이 모두 있고 서로 다르면 충돌 화면에서 버전을 맞추라고 알린다. 옛 저장에는 없다
+    var gameStamp: Double?
 }
 
 /// "어느 저장 데이터로 할까요?" 에 보여 줄 두 쪽
@@ -239,6 +310,8 @@ struct IglooConflict: Identifiable, Equatable {
     /// 클라우드 쪽 카드 제목·아이콘 ("iCloud", "Google Drive")
     var shelfName: String
     var shelfSymbol: String
+    /// 클라우드 카드가 iCloud 의 숨은 버전이면 그 내용 (고르면 이것을 쓴다). nil 이면 지금 클라우드 save.json
+    var cloudPick: Data? = nil
     var id: String { dish.id }
 }
 
@@ -267,6 +340,8 @@ final class IglooEngine {
         case nothing, uploaded
         case downloaded(device: String, savedAt: Double)
         case conflict(IglooConflict)
+        /// 클라우드 사본이 아직 최신이 아님 (받는 중). 아무것도 바꾸지 않았다
+        case waiting
         case skipped(String)
     }
 
@@ -275,6 +350,7 @@ final class IglooEngine {
         var savedAt: Double
         var device: String
         var playSeconds: Double?
+        var gameStamp: Double?
         var data: Data
     }
 
@@ -283,6 +359,8 @@ final class IglooEngine {
     /// 이번 동기화 중 선반 연결이 끊김(Drive 토큰 만료 등)·네트워크 없음. 끊기면 남은 게임은 건너뛴다 (로컬은 그대로)
     private(set) var signedOut = false
     private(set) var offline = false
+    /// 이번 동기화에서 최신이 아닌 iCloud 사본을 만나 건너뛴 게임이 있음
+    private(set) var waitingDownload = false
 
     /// 선반 오류를 상태로 남긴다 (용량 부족·연결 끊김·오프라인)
     private func note(_ error: Error) {
@@ -296,7 +374,7 @@ final class IglooEngine {
 
     /// 동기화 한 번을 시작할 때 (Igloo.run): 지난번 상태를 지우고 선반 목록을 새로 본다
     func begin() throws {
-        signedOut = false; offline = false
+        signedOut = false; offline = false; waitingDownload = false
         do { try shelf.refresh() } catch { note(error); throw error }
     }
 
@@ -304,9 +382,16 @@ final class IglooEngine {
     var halted: Bool { signedOut || offline }
 
     /// 동기화 한 번이 끝난 뒤 화면에 넘길 상태 (큐 안에서 찍는다)
-    struct Snapshot { var state: IglooState; var quotaFull, signedOut, offline, listed: Bool }
-    func snapshot(listed: Bool) -> Snapshot {
-        Snapshot(state: state, quotaFull: quotaFull, signedOut: signedOut, offline: offline, listed: listed)
+    struct Snapshot { var state: IglooState; var quotaFull, signedOut, offline, listed, waiting: Bool; var pendingUploads: Int }
+    func snapshot(listed: Bool, dishes: [Dish]) -> Snapshot {
+        Snapshot(state: state, quotaFull: quotaFull, signedOut: signedOut, offline: offline, listed: listed,
+                 waiting: waitingDownload, pendingUploads: pendingUploads(dishes))
+    }
+
+    /// 이 기기에서 올렸지만 아직 서버에 닿지 않은 게임 수 (오프라인이면 늘어난다)
+    func pendingUploads(_ dishes: [Dish]) -> Int {
+        Set(dishes.filter { !$0.isRemote && Self.safeFolder($0.dataPathApp) }.map(\.dataPathApp))
+            .filter { shelf.isPendingUpload("Saves/\($0)/save.json") }.count
     }
 
     // MARK: 경로
@@ -326,18 +411,35 @@ final class IglooEngine {
 
     private func savePath(_ dish: Dish) -> String { "Saves/\(dish.dataPathApp)/save.json" }
 
+    /// 게임 폴더를 마지막으로 바꾼 시각 (epoch ms). 게임을 새 버전으로 가져오면 폴더가 바뀌어 값도 바뀐다.
+    /// 버전 번호를 알 길이 없어(게임이 알려 주지 않는다) 이 값으로 "두 기기의 게임이 같은가"만 본다.
+    /// 주소로 넣은 웹 게임은 폴더가 없어 nil
+    static func gameStamp(_ dish: Dish) -> Double? {
+        guard !dish.isRemote,
+              let at = (try? dish.location.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        else { return nil }
+        let ms = (at.timeIntervalSince1970 * 1000).rounded()
+        return ms.isFinite && ms > 0 && ms < 1e15 ? ms : nil
+    }
+
     // MARK: save.json
 
     /// 클라우드 save.json 을 읽고 검증한다. 없으면 nil, 깨졌으면 throw (로컬은 건드리지 않음)
     func readCloudSave(_ dish: Dish) throws -> CloudSave? {
         guard let data = try shelf.read(savePath(dish), maxBytes: Freezer.maxBytes) else { return nil }
+        return try parseCloud(data, dish: dish)
+    }
+
+    /// 클라우드 save.json 내용 검증 (지금 것·숨은 버전 공통)
+    func parseCloud(_ data: Data, dish: Dish) throws -> CloudSave {
         let fz = Freezer(dish: dish)
         let entries = try fz.validate(data)
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let at = (obj["savedAt"] as? NSNumber)?.doubleValue, at.isFinite, at > 0, at < 1e15 else { throw IglooError.badPayload }
         let dev = Self.clean(obj["device"] as? String) ?? Self.clean(obj["model"] as? String) ?? "다른 기기"
         let play = ((obj["playSeconds"] as? NSNumber)?.doubleValue).flatMap { $0.isFinite && $0 >= 0 && $0 < 1e9 ? $0 : nil }
-        return CloudSave(entries: entries, savedAt: at.rounded(), device: dev, playSeconds: play, data: data)
+        let stamp = ((obj["gameStamp"] as? NSNumber)?.doubleValue).flatMap { $0.isFinite && $0 > 0 && $0 < 1e15 ? $0 : nil }
+        return CloudSave(entries: entries, savedAt: at.rounded(), device: dev, playSeconds: play, gameStamp: stamp, data: data)
     }
 
     /// 화면에 보일 기기 이름: 제어 문자 빼고 40자까지
@@ -349,10 +451,17 @@ final class IglooEngine {
     }
 
     private func upload(_ snap: Freezer.Snapshot, dish: Dish, playSeconds: Double?) throws {
+        // 유료 대상(PLAN 9.0a): 클라우드로 **올리기**만 잠금 자리를 거친다.
+        // 잠겨도 받아오기는 그대로 둬 이미 올라가 있는 저장을 잃지 않는다 (Kitchen/Plus.swift)
+        guard Plus.canUploadSaves else {
+            NSLog("[Igloo] \(dish.dataPathApp): 플러스 잠김 — 올리기 건너뜀")
+            throw IglooError.plusLocked
+        }
         var payload: [String: Any] = ["format": Freezer.format, "version": 1, "savedAt": snap.savedAt, "data": snap.entries,
                                       "device": device.name, "model": device.model,
                                       "uploadedAt": (Date().timeIntervalSince1970 * 1000).rounded()]
         if let playSeconds { payload["playSeconds"] = playSeconds.rounded() }
+        if let stamp = Self.gameStamp(dish) { payload["gameStamp"] = stamp }
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         guard data.count <= Freezer.maxBytes else { throw IglooError.tooLarge }
         do { try shelf.write(savePath(dish), data, modified: nil); quotaFull = false }
@@ -370,6 +479,34 @@ final class IglooEngine {
         state.saves[folder] = nil
         state.save(kind: shelf.kind)
         return true
+    }
+
+    /// iCloud 가 숨겨 둔 버전 중 지금 클라우드 것과 내용이 다른 것 (검증을 통과한 것만)
+    private func versionSaves(_ dish: Dish, current: CloudSave) -> [CloudSave] {
+        var seen = [current.entries]
+        var out: [CloudSave] = []
+        for d in shelf.conflictVersions(savePath(dish), maxBytes: Freezer.maxBytes) {
+            guard let v = try? parseCloud(d, dish: dish), !seen.contains(v.entries) else { continue }
+            seen.append(v.entries); out.append(v)
+        }
+        return out
+    }
+
+    private func settleVersions(_ dish: Dish) {
+        do { try shelf.resolveConflicts(savePath(dish)) }
+        catch { NSLog("[Igloo] \(dish.dataPathApp): 숨은 버전 정리 실패 (\(Self.reason(error)))") }
+    }
+
+    private func conflictOutcome(_ dish: Dish, local l: Freezer.Snapshot, cloud c: CloudSave, playSeconds: Double?, pick: Data?) -> Outcome {
+        let key = dish.dataPathApp
+        var s = state.saves[key] ?? IglooState.Save()
+        s.conflict = true
+        state.saves[key] = s
+        state.save(kind: shelf.kind)
+        return .conflict(IglooConflict(dish: dish,
+                                       local: IglooSide(device: device.name, savedAt: Date(timeIntervalSince1970: l.savedAt / 1000), playSeconds: playSeconds, gameStamp: Self.gameStamp(dish)),
+                                       cloud: IglooSide(device: c.device, savedAt: Date(timeIntervalSince1970: c.savedAt / 1000), playSeconds: c.playSeconds, gameStamp: c.gameStamp),
+                                       shelfName: shelf.kind.label, shelfSymbol: shelf.kind.symbol, cloudPick: pick))
     }
 
     private func markSynced(_ key: String, _ savedAt: Double) {
@@ -396,6 +533,12 @@ final class IglooEngine {
         do { cloud = try readCloudSave(dish) } catch {
             note(error)
             if signedOut || offline { NSLog("[Igloo] \(key): \(name) 에 닿지 못함 (\(Self.reason(error))) — 다음에"); return .skipped("연결 안 됨") }
+            if let e = error as? IglooError, e == .notCurrent {
+                // 다른 기기의 새 저장을 아직 받는 중: 옛 사본으로 내려받지도 올리지도 않는다
+                waitingDownload = true
+                NSLog("[Igloo] \(key): \(name) 사본이 아직 최신이 아님 — 다음에")
+                return .waiting
+            }
             // 깨진 클라우드 파일은 내려받지도, 그 위에 올리지도 않는다 (다른 기기의 좋은 저장을 지우지 않게)
             NSLog("[Igloo] \(key): \(name) save.json 거부 (\(Self.reason(error))) — 로컬 유지")
             return .skipped("클라우드 파일 거부")
@@ -403,6 +546,23 @@ final class IglooEngine {
         let base = state.saves[key]?.syncedSavedAt
         let L = local?.savedAt, C = cloud?.savedAt
         NSLog("[Igloo] \(key): L=\(L.map { String(format: "%.0f", $0) } ?? "-") C=\(C.map { String(format: "%.0f", $0) } ?? "-") B=\(base.map { String(format: "%.0f", $0) } ?? "-")")
+
+        // iCloud 가 부딪친 버전을 숨겨 두었으면(오프라인에서 두 기기가 따로 올림 등) B 로 판단할 수 없다 → 사용자에게 묻는다.
+        // 숨은 버전은 모든 기기에 보이므로, 어느 기기에서 열든 이 기기 것과 다른 쪽 중 가장 최근 것을 보여 준다
+        if let c = cloud {
+            let others = versionSaves(dish, current: c)
+            if !others.isEmpty {
+                NSLog("[Igloo] \(key): \(name) 숨은 버전 \(others.count)개")
+                let all = [c] + others
+                if let l = local, let pick = all.filter({ $0.entries != l.entries }).max(by: { $0.savedAt < $1.savedAt }) {
+                    NSLog("[Igloo] \(key): 충돌 — 숨은 버전")
+                    return conflictOutcome(dish, local: l, cloud: pick, playSeconds: playSeconds, pick: pick.data == c.data ? nil : pick.data)
+                }
+                // 이 기기에 저장이 없다: 잃을 것이 없으니 숨은 버전은 백업에 남기고 정리한 뒤 평소대로 받는다
+                for o in others { Freezer(dish: dish).freeze(data: o.data) }
+                settleVersions(dish)
+            }
+        }
 
         switch (local, cloud) {
         case (nil, nil):
@@ -432,21 +592,22 @@ final class IglooEngine {
                 catch { return .skipped("올리기 실패") }
             }
             // 두 쪽 다 마지막 동기화 뒤에 바뀜 → 덮어쓰지 않고 사용자에게 묻는다
-            var s = state.saves[key] ?? IglooState.Save()
-            s.conflict = true
-            state.saves[key] = s
-            state.save(kind: shelf.kind)
             NSLog("[Igloo] \(key): 충돌 — 양쪽 다 바뀜")
-            return .conflict(IglooConflict(dish: dish,
-                                           local: IglooSide(device: device.name, savedAt: Date(timeIntervalSince1970: l.savedAt / 1000), playSeconds: playSeconds),
-                                           cloud: IglooSide(device: c.device, savedAt: Date(timeIntervalSince1970: c.savedAt / 1000), playSeconds: c.playSeconds),
-                                           shelfName: shelf.kind.label, shelfSymbol: shelf.kind.symbol))
+            return conflictOutcome(dish, local: l, cloud: c, playSeconds: playSeconds, pick: nil)
         }
     }
 
     /// 클라우드 저장을 로컬 save.json 으로 (savedAt 은 클라우드 값 그대로 → 다음 판단에서 L == C)
-    private func apply(_ c: CloudSave, dish: Dish) -> Outcome {
+    /// `backupLocal` 이면 덮기 전에 내용이 다른 이 기기 저장을 백업에 남긴다 (2026-12-04 연동 문의).
+    /// "이 기기 것은 이미 맞춰 둔 것(L == B)" 이라는 판단은 iCloud 사본이 늦게 오면 틀릴 수 있다 —
+    /// 그때 다른 기기의 새 진행이 이 기기 것으로 덮여 있으면, 여기서 지우는 저장이 그 진행의 마지막 사본이다
+    private func apply(_ c: CloudSave, dish: Dish, backupLocal: Bool = true) -> Outcome {
         let fz = Freezer(dish: dish)
+        if backupLocal, let l = fz.loadLocalStorage(), l.entries != c.entries {
+            // 백업을 못 남기면 덮지 않는다 (다음 동기화 때 다시)
+            guard fz.freeze() != nil else { NSLog("[Igloo] \(dish.dataPathApp): 내려받기 전 백업 실패 — 이번엔 안 받음"); return .skipped("백업 실패") }
+            NSLog("[Igloo] \(dish.dataPathApp): 내려받기 전 이 기기 저장 백업")
+        }
         guard fz.saveLocalStorage(c.entries, savedAt: c.savedAt) else { return .skipped("로컬 쓰기 실패") }
         // 게임이 다음에 열릴 때 웹뷰 표식과 파일 savedAt 이 달라 파일이 복원된다
         Freezer.markReplaced(dish.dataPathApp)
@@ -456,25 +617,48 @@ final class IglooEngine {
         return .downloaded(device: c.device, savedAt: c.savedAt)
     }
 
-    /// 충돌 해결: 고른 쪽을 양쪽에 두고, 고르지 않은 쪽은 이 기기 백업에 남긴다 (백업은 동기화로 다른 기기에도 감)
-    func resolve(_ dish: Dish, keepLocal: Bool, playSeconds: Double?) -> Outcome {
+    /// 충돌 해결: 고른 쪽을 양쪽에 두고, 고르지 않은 쪽은 모두 이 기기 백업에 남긴다 (백업은 동기화로 다른 기기에도 감).
+    /// `pick` 은 충돌 화면의 클라우드 카드가 iCloud 숨은 버전이었을 때 그 내용. 고른 뒤 숨은 버전은 정리한다
+    func resolve(_ dish: Dish, keepLocal: Bool, playSeconds: Double?, pick: Data? = nil) -> Outcome {
         let key = dish.dataPathApp
         let fz = Freezer(dish: dish)
-        let cloud = try? readCloudSave(dish)
+        let current: CloudSave?
+        do { current = try readCloudSave(dish) } catch {
+            note(error)
+            NSLog("[Igloo] \(key): 충돌 해결 — 클라우드를 못 읽음 (\(Self.reason(error))), 다음에"); return .skipped("클라우드 못 읽음")
+        }
+        let candidates = (current.map { [$0] + versionSaves(dish, current: $0) }) ?? []
+        /// 고르지 않은 클라우드 쪽 내용을 백업으로 (같은 내용은 한 번만)
+        func keepOthers(except chosen: [[String: String]]) {
+            var kept = chosen
+            for c in candidates where !kept.contains(c.entries) { fz.freeze(data: c.data); kept.append(c.entries) }
+        }
         if keepLocal {
             guard let l = fz.loadLocalStorage() else { return .skipped("로컬 없음") }
-            if let cloud { fz.freeze(data: cloud.data) }
+            keepOthers(except: [l.entries])
             do { try upload(l, dish: dish, playSeconds: playSeconds) } catch {
                 NSLog("[Igloo] \(key): 충돌 해결 올리기 실패 \(Self.reason(error))"); return .skipped("올리기 실패")
             }
             markSynced(key, l.savedAt)
+            settleVersions(dish)
             NSLog("[Igloo] \(key): 충돌 해결 — 이 기기 것 유지, \(name) 것은 백업")
             syncBackups(dish)
             return .uploaded
         } else {
-            guard let cloud else { return .skipped("클라우드 없음") }
+            guard let chosen = pick.flatMap({ try? parseCloud($0, dish: dish) }) ?? current else { return .skipped("클라우드 없음") }
+            let local = fz.loadLocalStorage()
             fz.freeze()
-            let r = apply(cloud, dish: dish)
+            keepOthers(except: [chosen.entries] + (local.map { [$0.entries] } ?? []))
+            // 고른 것이 숨은 버전이면 클라우드의 '현재'로 올린다 (다른 기기도 이것을 받게)
+            if let cur = current, cur.entries != chosen.entries {
+                if Plus.canUploadSaves {
+                    do { try shelf.write(savePath(dish), chosen.data, modified: nil) } catch {
+                        note(error); NSLog("[Igloo] \(key): 충돌 해결 올리기 실패 \(Self.reason(error))"); return .skipped("올리기 실패")
+                    }
+                } else { NSLog("[Igloo] \(key): 플러스 잠김 — 고른 숨은 버전을 올리지 못함") }
+            }
+            let r = apply(chosen, dish: dish, backupLocal: false)   // 바로 위에서 얼렸다
+            settleVersions(dish)
             NSLog("[Igloo] \(key): 충돌 해결 — \(name) 것 사용, 이 기기 것은 백업")
             syncBackups(dish)
             return r
@@ -493,6 +677,43 @@ final class IglooEngine {
     }
 
     /// 백업은 양쪽 합집합. 내려받는 백업도 검증한다
+    /// 웹 저장소(`webstore.json`, Freezer/IceJar.swift) 맞추기.
+    /// save.json 과 달리 충돌 화면 없이 **`savedAt` 이 늦은 쪽이 이긴다** — 비어 있는 자리만 채우는 되돌리기라 덮어써도 잃는 것이 없다.
+    /// 올리기는 `Plus` 를 거치고, 받아오기는 잠겨도 한다 (PLAN 9.0a (3)). 게임이 켜져 있으면 받아오지 않는다
+    func syncWebStore(_ dish: Dish, allowDownload: Bool) {
+        guard !dish.isRemote, Self.safeFolder(dish.dataPathApp), !halted else { return }
+        let path = "Saves/\(dish.dataPathApp)/\(IceJar.fileName)"
+        let local = IceJar.load(for: dish)
+        var cloud: (data: Data, savedAt: Double)?
+        do {
+            if let d = try shelf.read(path, maxBytes: IceJar.maxBytes),
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               obj["format"] as? String == IceJar.format,
+               let at = (obj["savedAt"] as? NSNumber)?.doubleValue, at.isFinite {
+                cloud = (d, at)
+            }
+        } catch { note(error); return }
+
+        if let cloud, allowDownload, (local?.savedAt ?? 0) < cloud.savedAt - 1 {
+            do {
+                try FileManager.default.createDirectory(at: Freezer(dish: dish).directory, withIntermediateDirectories: true)
+                try cloud.data.write(to: IceJar.file(for: dish), options: .atomic)
+                NSLog("[Igloo] \(dish.dataPathApp): 웹 저장소 내려받음")
+            } catch { note(error) }
+            return
+        }
+        guard Plus.canUploadSaves else {
+            if let local, local.savedAt > (cloud?.savedAt ?? 0) + 1 {
+                NSLog("[Igloo] \(dish.dataPathApp): 플러스 잠김 — 웹 저장소 올리기 건너뜀")
+            }
+            return
+        }
+        guard let local, local.savedAt > (cloud?.savedAt ?? 0) + 1,
+              let data = try? Data(contentsOf: IceJar.file(for: dish)), data.count <= IceJar.maxBytes else { return }
+        do { try shelf.write(path, data, modified: nil); NSLog("[Igloo] \(dish.dataPathApp): 웹 저장소 올림") }
+        catch { note(error); NSLog("[Igloo] \(dish.dataPathApp): 웹 저장소 올리기 실패 (\(Self.reason(error)))") }
+    }
+
     func syncBackups(_ dish: Dish) {
         guard !dish.isRemote, Self.safeFolder(dish.dataPathApp) else { return }
         let fz = Freezer(dish: dish)
@@ -510,13 +731,23 @@ final class IglooEngine {
             }
             do {
                 guard let d = try shelf.read("\(dir)/\(n)", maxBytes: Freezer.maxBytes) else { continue }
-                _ = try fz.validate(d)
+                // 웹 저장소 짝 파일(`<이름>.web.json`)은 save 백업과 모양이 다르다 (Freezer/IceJar.swift)
+                if IceJar.isPair(n) {
+                    guard let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                          obj["format"] as? String == IceJar.format else {
+                        NSLog("[Igloo] \(dish.dataPathApp): 웹 백업 \(n) 거부"); continue
+                    }
+                } else {
+                    _ = try fz.validate(d)
+                }
                 try FileManager.default.createDirectory(at: fz.backupsDirectory, withIntermediateDirectories: true)
                 try d.write(to: fz.backupsDirectory.appendingPathComponent(n), options: .atomic)
                 kept += 1; keptBytes += d.count
                 NSLog("[Igloo] \(dish.dataPathApp): 백업 내려받음 \(n)")
             } catch { note(error); NSLog("[Igloo] \(dish.dataPathApp): 백업 \(n) 거부 (\(Self.reason(error)))") }
         }
+        // 올리기는 잠금 자리를 거친다 (받아오기는 위에서 이미 했다)
+        guard Plus.canUploadSaves else { return }
         for n in localNames.subtracting(cloudNames) {
             if halted { return }
             let u = fz.backupsDirectory.appendingPathComponent(n)
@@ -554,7 +785,7 @@ final class IglooEngine {
                 changed = true
                 NSLog("[Igloo] 설정 내려받음 \(name)")
             } catch { note(error); NSLog("[Igloo] 설정 \(name) 거부 (\(Self.reason(error)))") }
-        } else if let lm, lm.timeIntervalSince(cm ?? .distantPast) > 1,
+        } else if let lm, Plus.canUploadSaves, lm.timeIntervalSince(cm ?? .distantPast) > 1,
                   let size = try? lu.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.maxPrefsBytes,
                   let d = try? Data(contentsOf: lu) {
             do { try shelf.write(cp, d, modified: lm); NSLog("[Igloo] 설정 올림 \(name)") }
@@ -592,7 +823,9 @@ final class IglooEngine {
         if let e = error as? Freezer.ImportError {
             switch e { case .tooLarge: return "16MB 초과"; case .notBackup: return "형식 아님"; case .badKey: return "키 규칙 위반"; case .empty: return "비어 있음" }
         }
-        if let e = error as? IglooError { return e == .tooLarge ? "크기 초과" : "메타 이상" }
+        if let e = error as? IglooError {
+            switch e { case .tooLarge: return "크기 초과"; case .notCurrent: return "아직 받는 중"; case .plusLocked: return "플러스 잠김"; case .badPayload: return "메타 이상" }
+        }
         if let e = error as? DriveError { return e.logText }
         let n = error as NSError
         return "\(n.domain) \(n.code)"
@@ -665,6 +898,10 @@ final class Igloo: ObservableObject {
     @Published private(set) var availability: Availability = .checking
     @Published private(set) var quotaFull = false
     @Published private(set) var syncing = false
+    /// iCloud 사본이 최신이 아니라 이번에 건너뛴 게임이 있다 (받는 중)
+    @Published private(set) var waiting = false
+    /// 이 기기에서 올렸지만 아직 서버에 닿지 않은 게임 수
+    @Published private(set) var pendingUploads = 0
     @Published private(set) var state: IglooState
     /// Drive 연결 표시 ("연결됨 · 11월 1일"), 동의 화면이 떠 있는 동안
     @Published private(set) var accountLabel: String?
@@ -679,6 +916,10 @@ final class Igloo: ObservableObject {
     private var dishes: [Dish] = []
     /// 게임을 열 때 한 번 알릴 "다른 기기 저장을 불러왔어요" (dish id → 기기, savedAt)
     private var pendingToasts: [String: (device: String, savedAt: Double)] = [:]
+    /// 게임을 열 때 한 번 알릴 그 밖의 말 (dish id → 문구). 다른 기기 저장을 아직 받는 중일 때
+    private var pendingNotices: [String: String] = [:]
+    /// iCloud 변경 지켜보기 (다른 기기의 새 저장이 들어오면 맞추고, 올리기가 끝나면 상태 줄을 고친다)
+    private let watcher = ICloudWatcher()
     private let device = IglooDevice(name: UIDevice.current.name, model: UIDevice.current.model)
     private var identityObserver: NSObjectProtocol?
 
@@ -704,6 +945,7 @@ final class Igloo: ObservableObject {
             Task { @MainActor in
                 let i = Igloo.shared
                 guard i.backend == .icloud else { return }
+                i.watcher.stop()
                 i.engineTask = nil; i.availability = .checking; await i.syncAll()
             }
         }
@@ -726,6 +968,13 @@ final class Igloo: ObservableObject {
         availability = avail
         guard avail == .ready, let shelf = await p.makeShelf() else { return nil }
         accountLabel = p.accountLabel
+        if let ic = shelf as? ICloudShelf, ic.real {
+            watcher.onRemoteChange = { [weak self] in
+                Task { @MainActor in await self?.syncAll(except: Set([SaveDoor.shared.runningFolder].compactMap { $0 })) }
+            }
+            watcher.onUploadChange = { [weak self] in Task { @MainActor in await self?.refreshPending() } }
+            watcher.start(documents: ic.documents)
+        }
         return IglooEngine(shelf: shelf, device: device)
     }
 
@@ -734,6 +983,8 @@ final class Igloo: ObservableObject {
         guard k != backend else { return }
         UserDefaults.standard.set(k.rawValue, forKey: Self.backendKey)
         backend = k
+        watcher.stop()
+        waiting = false; pendingUploads = 0
         engineTask = nil
         availability = .checking
         quotaFull = false
@@ -781,21 +1032,24 @@ final class Igloo: ObservableObject {
         guard let e = await readyEngine() else { return nil }
         if backend == .drive, !drive.online { availability = .offline; return nil }
         syncing = true
+        let list = dishes
         // 엔진 상태는 큐 안에서 찍어 온다: 다음 동기화가 큐에서 먼저 begin() 으로 지우기 전에
         let (r, snap): (T?, IglooEngine.Snapshot) = await withCheckedContinuation { c in
             queue.async {
                 do { try e.begin() } catch {
                     NSLog("[Igloo] \(e.shelf.kind.label) 목록을 못 읽음 (\(IglooEngine.reason(error))) — 건너뜀")
-                    c.resume(returning: (nil, e.snapshot(listed: false))); return
+                    c.resume(returning: (nil, e.snapshot(listed: false, dishes: list))); return
                 }
                 let r = work(e)
-                c.resume(returning: (r, e.snapshot(listed: true)))
+                c.resume(returning: (r, e.snapshot(listed: true, dishes: list)))
             }
         }
         syncing = false
         guard e.shelf.kind == backend else { return r }   // 도는 사이 선반을 바꿈: 새 선반 화면을 덮지 않는다
         state = snap.state
         quotaFull = snap.quotaFull
+        waiting = snap.waiting
+        pendingUploads = snap.pendingUploads
         if snap.signedOut {
             // 연결이 끊김(갱신 토큰 만료·철회): 동기화를 멈추고 "다시 연결" 을 보인다. 로컬은 그대로
             engineTask = nil
@@ -818,6 +1072,16 @@ final class Igloo: ObservableObject {
 
     func setDishes(_ d: [Dish]) { dishes = d.filter { !$0.isRemote } }
 
+    /// 올리기 상태만 다시 본다 (전체 동기화 없이). iCloud 가 올리기를 끝냈다고 알려 올 때
+    func refreshPending() async {
+        guard let e = await readyEngine() else { return }
+        let list = dishes
+        let n: Int = await withCheckedContinuation { c in queue.async { c.resume(returning: e.pendingUploads(list)) } }
+        guard e.shelf.kind == backend, n != pendingUploads else { return }
+        pendingUploads = n
+        NSLog("[Igloo] 올리기 상태 · 아직 안 올라간 게임 \(n)개")
+    }
+
     /// 이 기기에서 그 게임을 한 시간 (성능 기록 최근 세션 합)
     private func playSeconds(_ dish: Dish) -> Double? {
         guard let s = PerfLogStore.shared.record(for: dish.id)?.sessions, !s.isEmpty else { return nil }
@@ -833,10 +1097,14 @@ final class Igloo: ObservableObject {
         let out = await run { e -> IglooEngine.Outcome in
             let o = e.reconcile(dish, allowDownload: true, playSeconds: play)
             e.syncBackups(dish)
+            e.syncWebStore(dish, allowDownload: true)
             return o
         }
         if case .conflict(let c)? = out { return c }
         if case .downloaded(let dev, let at)? = out { pendingToasts[dish.id] = (dev, at) }
+        if case .waiting? = out {
+            pendingNotices[dish.id] = "\(backend.label) 에서 다른 기기의 저장 데이터를 아직 받는 중이에요. 이 기기 저장 데이터로 열었어요"
+        }
         return nil
     }
 
@@ -850,6 +1118,7 @@ final class Igloo: ObservableObject {
             let prefsChanged = await run { e -> Bool in
                 _ = e.reconcile(dish, allowDownload: !stillRunning, playSeconds: play)
                 e.syncBackups(dish)
+                e.syncWebStore(dish, allowDownload: !stillRunning)
                 return e.syncPrefs(dish)
             }
             if prefsChanged == true { DishPrefsStore.shared.reloadFromDisk() }
@@ -872,6 +1141,7 @@ final class Igloo: ObservableObject {
                         downloads.append((d.id, dev, at))
                     }
                     e.syncBackups(d)
+                    e.syncWebStore(d, allowDownload: true)
                 }
                 if e.syncPrefs(d) { prefs = true }
             }
@@ -885,12 +1155,13 @@ final class Igloo: ObservableObject {
 
     func resolve(_ c: IglooConflict, keepLocal: Bool) async {
         let play = playSeconds(c.dish)
-        let out = await run { e in e.resolve(c.dish, keepLocal: keepLocal, playSeconds: play) }
+        let out = await run { e in e.resolve(c.dish, keepLocal: keepLocal, playSeconds: play, pick: c.cloudPick) }
         if case .downloaded(let dev, let at)? = out { pendingToasts[c.dish.id] = (dev, at) }
     }
 
     /// 게임 화면이 뜰 때 한 번: "iPad 의 저장 데이터를 불러왔어요(3분 전)"
     func takeToast(_ dishID: String) -> String? {
+        if let n = pendingNotices.removeValue(forKey: dishID) { return n }
         guard let t = pendingToasts.removeValue(forKey: dishID) else { return nil }
         let rel = Self.relative(Date(timeIntervalSince1970: t.savedAt / 1000))
         return "\(backend.label) 에서 \(t.device) 의 저장 데이터를 불러왔어요(\(rel))"
@@ -912,6 +1183,8 @@ final class Igloo: ObservableObject {
         case .ready:
             if quotaFull { return backend == .icloud ? "iCloud 저장 공간이 부족해요" : "Google Drive 공간이 부족해요" }
             if syncing { return "동기화 중…" }
+            if waiting { return "\(backend.label) 에서 다른 기기의 저장 데이터를 받는 중이에요" }
+            if pendingUploads > 0 { return "\(backend.label) 로 올리는 중 · 게임 \(pendingUploads)개" }
             let n = state.saves.values.filter { $0.syncedSavedAt != nil }.count
             guard let last = state.lastSync else { return "아직 동기화하지 않았어요" }
             return "마지막 동기화 \(Self.relative(last)) · \(n)개 게임"
@@ -926,5 +1199,94 @@ final class Igloo: ObservableObject {
         let f = RelativeDateTimeFormatter()
         f.locale = Locale(identifier: "ko_KR"); f.unitsStyle = .full
         return f.localizedString(for: d, relativeTo: Date())
+    }
+}
+
+/// iCloud 폴더 지켜보기 (`NSMetadataQuery`). 켜 두면 iOS 가 서버 소식을 더 자주 챙기고, 바뀐 것을 알려 준다.
+/// - 다른 기기가 올린 save.json·webstore.json 이 최신으로 내려오면 `onRemoteChange` (잠깐 모았다가 한 번)
+/// - 이 기기의 올리기가 끝나거나 시작되면 `onUploadChange` (상태 줄 "올리는 중" 고치기)
+/// - 최신이 아닌 save.json·webstore.json 은 바로 받기 시작한다 (백업은 크고 많아 동기화 때만)
+@MainActor
+final class ICloudWatcher {
+    var onRemoteChange: () -> Void = {}
+    var onUploadChange: () -> Void = {}
+    private var query: NSMetadataQuery?
+    private var observers: [NSObjectProtocol] = []
+    private var root = ""
+    /// 경로 → 마지막으로 본 내용 시각 (처음 모을 때 채운다)
+    private var seen: [String: Date] = [:]
+    private var uploading: [String: Bool] = [:]
+    /// 경로 → iCloud 가 숨은 충돌 버전을 만들었는가 (올린 지 몇 초 뒤에 생긴다)
+    private var conflicted: [String: Bool] = [:]
+    private var gathered = false
+    private var debounce: Task<Void, Never>?
+
+    func start(documents: URL) {
+        guard query == nil else { return }
+        root = documents.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        let q = NSMetadataQuery()
+        q.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
+        q.predicate = NSPredicate(format: "%K LIKE %@", NSMetadataItemFSNameKey, "*")
+        for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: q, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scan() }
+            })
+        }
+        query = q
+        if !q.start() { NSLog("[Igloo] iCloud 지켜보기를 시작하지 못함"); stop(); return }
+        NSLog("[Igloo] iCloud 지켜보기 시작")
+    }
+
+    func stop() {
+        debounce?.cancel(); debounce = nil
+        query?.stop(); query = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        seen = [:]; uploading = [:]; conflicted = [:]; gathered = false
+    }
+
+    /// 지켜보는 파일인가: Saves/<게임>/save.json · webstore.json
+    private func relative(_ url: URL) -> String? {
+        let p = url.resolvingSymlinksInPath().standardizedFileURL.path
+        guard p.hasPrefix(root) else { return nil }
+        let rel = String(p.dropFirst(root.count))
+        let parts = rel.split(separator: "/")
+        guard parts.count == 3, parts[0] == "Saves", parts[2] == "save.json" || parts[2] == Substring(IceJar.fileName) else { return nil }
+        return rel
+    }
+
+    private func scan() {
+        guard let q = query else { return }
+        q.disableUpdates(); defer { q.enableUpdates() }
+        var remote = false, upload = false
+        for case let item as NSMetadataItem in q.results {
+            guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL, let rel = relative(url) else { continue }
+            let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
+            if status != NSMetadataUbiquitousItemDownloadingStatusCurrent {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+                continue
+            }
+            if let changed = item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date, seen[rel] != changed {
+                if gathered { remote = true }   // 처음 모을 때 본 것은 이미 있던 것
+                seen[rel] = changed
+            }
+            let up = (item.value(forAttribute: NSMetadataUbiquitousItemIsUploadingKey) as? Bool) == true
+                || (item.value(forAttribute: NSMetadataUbiquitousItemIsUploadedKey) as? Bool) == false
+            if uploading[rel] != up { if gathered { upload = true }; uploading[rel] = up }
+            // 숨은 충돌 버전이 새로 생기면 바로 맞춰서(충돌로 기록) 다음에 게임을 열 때 묻게 한다
+            let conflict = (item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey) as? Bool) == true
+            if conflicted[rel] != conflict { if conflict { remote = true }; conflicted[rel] = conflict }
+        }
+        gathered = true
+        if upload { onUploadChange() }
+        guard remote else { return }
+        // 받기가 여러 파일에 걸쳐 끝나므로 잠깐 모았다가 한 번 맞춘다. 이 기기가 올린 것도 여기로 오지만 맞춰 보면 할 일이 없다
+        debounce?.cancel()
+        debounce = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self else { return }
+            NSLog("[Igloo] iCloud 에서 바뀐 저장이 들어옴 — 맞춤")
+            self.onRemoteChange()
+        }
     }
 }

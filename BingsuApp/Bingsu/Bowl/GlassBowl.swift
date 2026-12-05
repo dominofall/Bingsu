@@ -25,6 +25,9 @@ struct GlassBowl: UIViewRepresentable {
     var onPageSize: (CGSize) -> Void = { _ in }
     /// 팥빙수 게임의 터치 조작(빨대): 화면 pt ÷ CSS px. title 말풍선 글자를 화면에서 읽을 크기로 맞추는 데 쓴다 (명세 §4)
     var strawScale: CGFloat? = nil
+    /// 가상 패드가 보이는가 (BowlScripts 의 `__bingsuPadTouch`, 7.4). 페이지를 새로 읽으면 스크립트가 처음부터라
+    /// 패드를 숨긴 상태를 잊어버리므로, 페이지가 다 뜰 때마다 지금 값을 다시 알린다
+    var padShown = true
     /// 주소로 넣은 게임에서 비밀번호·카드 입력란을 눌렀다: (그 입력란이 있는 실제 호스트, 종류). 빙수가 화면 위에 경고 띠를 띄운다 (보안 3차)
     var onCredentialField: (String, CredentialGuard.Kind) -> Void = { _, _ in }
 
@@ -68,10 +71,16 @@ struct GlassBowl: UIViewRepresentable {
         // MV·MZ 는 저장을 파일(save/ → Saves/)로 하므로 localStorage 스냅샷을 쓰지 않는다 (얼음틀이 save.json 에 묶는다)
         // 팥빙수 게임도 파일(userData/)로 저장한다. localStorage 는 게임별 웹 저장소에만 남는다 (구현 기록)
         let freezerEnabled = !dish.isRemote && dish.recipe != .rpgMakerMV && redBean == nil
-        if dish.knownWeb == .pokerogue {
-            // 배경음악을 낮은 표본율로 풀어 메모리 쌓임을 줄인다 (BowlScripts.musicDiet, 다른 소리 스크립트보다 먼저)
-            let rate = (DishPrefsStore.shared.prefs(for: dish.id).musicRate ?? .default).rawValue
+        // 같은 소리를 두 번 풀지 않게 하고(중복 제거), 배경음악은 낮은 표본율로 푼다 (BowlScripts.musicDiet, 다른 소리 스크립트보다 먼저).
+        // 팥빙수(Electron) 게임도 같은 병이다 — 레조넌스 실기기 29분에 전투 소리 411개 140MB 가 대부분 중복이었다
+        // (Pkmn get.ogg 를 여섯 번 풀어 여섯 개가 다 살아 있었다, 2026-12-01).
+        // 다만 음질은 귀에 바로 들리므로 기본값을 나눈다: 포켓로그는 '절약', 나머지는 '원음'(중복 제거만).
+        if dish.knownWeb == .pokerogue || dish.recipe == .electron {
+            let fallback: MusicRate = dish.knownWeb == .pokerogue ? .default : .full
+            let rate = (DishPrefsStore.shared.prefs(for: dish.id).musicRate ?? fallback).rawValue
             ucc.addUserScript(WKUserScript(source: BowlScripts.musicDiet(rate: rate), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        if dish.knownWeb == .pokerogue {
             // 한 번 받은 소리·그림·JSON 을 다시 받지 않게 저장해 둔다 (BowlScripts.audioCache, 이 게임 설정에서 끌 수 있음)
             let cacheOn = DishPrefsStore.shared.prefs(for: dish.id).audioCache != false
             ucc.addUserScript(WKUserScript(source: BowlScripts.audioCache(on: cacheOn), injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -88,6 +97,13 @@ struct GlassBowl: UIViewRepresentable {
                                                                            renderScale: Self.renderScale(dish, quality), pixel: Self.pixelGame(dish), fpsCap: fpsCap,
                                                                            volume: BingsuApp.gameVolume, keysToDocument: mvmz != nil || redBean != nil),
                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // 얼음 단지(Freezer/IceJar.swift): save.json 밖의 웹 저장소(나머지 localStorage + IndexedDB)를 담고 되돌린다.
+        // 기기 안에서 도는 게임만 — 원격 웹 게임은 로그인 토큰 때문에 대상이 아니다 (PLAN 8.2).
+        // MV·MZ·Electron 처럼 파일로 저장하는 게임도 IndexedDB 를 쓸 수 있어 freezerEnabled 와 따로 본다
+        if !dish.isRemote {
+            ucc.addUserScript(WKUserScript(source: BowlScripts.webStore(restore: IceJar.load(for: dish)?.json, keyPrefix: prefix),
+                                           injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         if let redBean {
             // Electron 흉내: 메인 스크립트를 먼저 돌리고 require('electron')·Node 를 준비한다 (BowlScripts.electronShim)
             ucc.addUserScript(WKUserScript(source: BowlScripts.electronShim(redBean), injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -111,6 +127,11 @@ struct GlassBowl: UIViewRepresentable {
                 ucc.addUserScript(WKUserScript(source: BowlScripts.saveCard, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             }
             ucc.add(context.coordinator, name: "mv")
+        }
+        // WebKit 그림 겹침 보정: 한 캔버스를 putImageData → drawImage 로 한 프레임에 여러 번 쓰는 게임 (레조넌스 빔 두 갈래).
+        // 이 게임 설정 › 호환성에서 끌 수 있다 (BowlScripts.canvasSnapshot)
+        if DishPrefsStore.shared.prefs(for: dish.id).disableCanvasSnapshot != true && DevEnv["BINGSU_NO_CANVAS_SNAPSHOT"] != "1" {
+            ucc.addUserScript(WKUserScript(source: BowlScripts.canvasSnapshot, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         ucc.addUserScript(WKUserScript(source: BowlScripts.sfxWatch, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // 웹 소리(Web Audio)는 WebKit 이 앱 오디오 세션과 따로 정해 무음 스위치를 따른다. 페이지의 Audio Session API 와
@@ -138,6 +159,7 @@ struct GlassBowl: UIViewRepresentable {
             ucc.addUserScript(WKUserScript(source: BowlScripts.pokerogueBridge, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         }
         for name in ["freezer", "thermometer", "bowl", "rumble", "sfx", "hardkey"] { ucc.add(context.coordinator, name: name) }
+        if !dish.isRemote { ucc.add(context.coordinator, name: "webstore") }
         if dish.isRemote {
             // 게임 안의 다른 사이트 창(가짜 로그인 등)까지 보도록 하위 프레임에도 넣는다
             ucc.addUserScript(WKUserScript(source: CredentialGuard.script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
@@ -146,15 +168,31 @@ struct GlassBowl: UIViewRepresentable {
         // 하드웨어 키보드 키 설정: 바뀐 키만 막고 빙수로 넘긴다 (Spoon/HardKeys.swift)
         ucc.addUserScript(WKUserScript(source: BowlScripts.hardKeyGuard(codes: HardKeys.shared.webCodes(for: dish)),
                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // 3D 그리기 가속 (일시정지 설정, 기본 끔): 화면 캔버스를 읽어 와 오려 다시 덮는 그리기를 3D 캔버스에서 바로 그리기로 바꾼다
+        ucc.addUserScript(WKUserScript(source: BowlScripts.drawFix(on: DishPrefsStore.shared.prefs(for: dish.id).drawFix == true),
+                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
         #if DEBUG
-        // 디버그 빌드: 포켓로그 멈춤·다시 불러옴 측정 (Documents/Diag)
-        if dish.knownWeb == .pokerogue || mvmz != nil, let log = DiagLog(dishID: dish.id) {
+        // 디버그 빌드: 멈춤·다시 불러옴·메모리 측정 (Documents/Diag)
+        // 팥빙수(Electron) 도 측정 스크립트를 받는다. 전에는 기록만 켰는데(빌드 53, 호환 보고서 첫 항목·발열 단계)
+        // 그러면 tex·audio·stat 수치가 없어 레조넌스의 메모리 요구량을 잴 수 없었다.
+        // 측정 스크립트는 맨 뒤에 넣어 앞의 셸(electronShim·mediaShim)이 바꿔 둔 것까지 감싸 본다.
+        if dish.knownWeb == .pokerogue || mvmz != nil || dish.recipe == .electron, let log = DiagLog(dishID: dish.id) {
             ucc.addUserScript(WKUserScript(source: BowlScripts.diag, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             ucc.add(context.coordinator, name: "diag")
             context.coordinator.startDiag(log)
-        } else if redBean != nil, let log = DiagLog(dishID: dish.id) {
-            // Electron·NW.js: 측정 스크립트 없이 기록만 (호환 보고서 첫 항목·발열 단계, 빌드 53)
-            context.coordinator.startDiag(log)
+            if dish.dataPathApp == "pokemon-resonance" {
+                // 레조넌스 3D 필드 측정. `BINGSU_R3D=nocover` 면 가림 처리를 건너뛰고, `direct` 면 우회 방식으로 그린다
+                ucc.addUserScript(WKUserScript(source: BowlScripts.resonance3D(mode: DevEnv["BINGSU_R3D"] ?? ""),
+                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
+                // `BINGSU_RESONANCE_WARP="9016,49,16"` 면 이어하기 위치를 그 맵·좌표로 바꿔 보여 주고, 이 판의 저장은 버린다.
+                // 네 번째 값이 1 이면 파도타기 중으로 시작한다 (`"9240,8,30,1"`, 물 칸이어야 한다)
+                let w = (DevEnv["BINGSU_RESONANCE_WARP"] ?? "").split(separator: ",").compactMap { Int($0) }
+                if w.count == 3 || w.count == 4 {
+                    ucc.addUserScript(WKUserScript(source: BowlScripts.resonanceWarp(map: w[0], x: w[1], y: w[2], surf: w.count == 4 && w[3] == 1),
+                                                   injectionTime: .atDocumentStart, forMainFrameOnly: true))
+                    NSLog("[Bowl] resonance warp \(w)")
+                }
+            }
         }
         #endif
 
@@ -188,7 +226,13 @@ struct GlassBowl: UIViewRepresentable {
             start = { Self.loadWhenShown(wv, URLRequest(url: URL(string: "\(RedBeanSchemeHandler.origin)/app/\(path)")!)) }
         } else if dish.recipe == .electron {
             // 레조넌스는 ?mobile=0 으로 띄워 자체 터치 UI 대신 게임패드 경로를 쓰게 한다 (7.4)
-            let query = dish.dataPathApp == "pokemon-resonance" ? "?mobile=0" : ""
+            var query = dish.dataPathApp == "pokemon-resonance" ? "?mobile=0" : ""
+            // 디버그: `BINGSU_RESONANCE_QUERY="sandbox&a=TYPHLOSION:60&b=LUGIA:60&ai=hard&seed=1"` 면 연습 배틀로 바로 들어간다 (재현용, Release 에선 DevEnv 가 nil)
+            if !query.isEmpty, let extra = DevEnv["BINGSU_RESONANCE_QUERY"],
+               extra.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "&=:,_-.".unicodeScalars.contains($0) }) {
+                query += "&" + extra
+                NSLog("[Bowl] resonance query=\(query)")
+            }
             start = { wv.load(URLRequest(url: URL(string: "\(PokemonSchemeHandler.origin)/index.html\(query)")!)) }
         } else if let mvmz {
             NSLog("[Bowl] recipe=rpgMakerMV engine=\(mvmz.engine.rawValue) root=\(mvmz.root.isEmpty ? "." : mvmz.root) saves=\(dish.dataPathApp)")
@@ -228,6 +272,7 @@ struct GlassBowl: UIViewRepresentable {
         if context.coordinator.paused != paused { context.coordinator.diag?.write(paused ? "paused" : "resumed") }
         #endif
         context.coordinator.paused = paused
+        context.coordinator.padShown = padShown
         context.coordinator.onRestart = onRestart
         context.coordinator.onQuit = onQuit
         context.coordinator.onCredentialField = onCredentialField
@@ -240,6 +285,14 @@ struct GlassBowl: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeAllScriptMessageHandlers()
+        // **치울 때 소리를 확실히 끈다.** 웹뷰가 어디선가 한 박자 더 붙들려 있으면 페이지는 계속 살아
+        // 배경음악이 남는다 (사용자 2026-12-02: 일시정지 › 게임 종료 뒤 다시 들어가면 앞 브금이 남음).
+        // 원인은 아직 못 잡았다 — 이건 원인을 고친 게 아니라 소리만 막는 안전장치다.
+        // 페이지를 비우지는 않는다: 바로 앞에서 세이브를 떨구고 있어 끊길 수 있다
+        NSLog("[Bowl] 화면 치움 — 소리 끔")
+        uiView.stopLoading()
+        uiView.evaluateJavaScript("window.__bingsu && __bingsu.pause()", completionHandler: nil)
+        uiView.setAllMediaPlaybackSuspended(true)
     }
 
     /// WKWebView 기본 UA 에는 "Safari" 토큰이 없어 구글 로그인이 막힌다(disallowed_useragent). 같은 iOS 의 사파리 UA.
@@ -274,11 +327,25 @@ struct GlassBowl: UIViewRepresentable {
     /// 보정 파일이 도트 게임이라고 한 게임 (그 밖은 페이지가 캔버스를 보고 정한다)
     static func pixelGame(_ dish: Dish) -> Bool { SyrupShelf.forDish(dish).renderScale == .pixel }
 
+    /// WebKit 을 한 번 깨운다. WebKit 은 일을 자기 큐에서 하고 메인 런루프로 끝을 알려 주는데,
+    /// 이 실행에서 웹뷰를 한 번도 만들지 않았으면 그 런루프가 아직 없어 WebKit 안에서 앱이 죽는다
+    /// (SIGSEGV, 빌드 53까지: 앱을 켜고 바로 "저장 데이터까지 삭제"). 웹뷰를 하나 만들었다 버리면 생긴다.
+    @MainActor
+    static func wakeWebKit() {
+        guard !webKitAwake else { return }
+        webKitAwake = true
+        _ = WKWebView(frame: .zero)
+    }
+
+    @MainActor private static var webKitAwake = false
+
     /// 게임별 웹 저장소를 지운다. WebKit 은 이 일을 부른 스레드의 런루프로 끝을 알려 주는데,
     /// `try await WKWebsiteDataStore.remove(forIdentifier:)` 는 메인이 아닌 스레드에서 불려 그 런루프가 먼저 사라져
     /// WebKit 안에서 앱이 죽었다(저장 데이터까지 삭제). 그래서 꼭 메인 스레드에서 부르고 끝날 때까지 기다린다.
+    /// 메인 런루프 자체가 없을 수도 있어(웹뷰를 한 번도 안 만든 실행) 먼저 WebKit 을 깨운다.
     @MainActor
     static func removeStore(for dish: Dish) async {
+        wakeWebKit()
         let id = storeID(for: dish)
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             WKWebsiteDataStore.remove(forIdentifier: id) { _ in done.resume() }
@@ -306,6 +373,8 @@ struct GlassBowl: UIViewRepresentable {
         private var askingOpen = false
         private var declinedOpens = 0
         var paused = false
+        /// 가상 패드가 보이는가 (페이지를 다 읽을 때마다 스크립트에 다시 알린다)
+        var padShown = true
         /// 웹 프로세스가 죽어 우리가 reload() 한 직후: 그 새로고침은 "게임이 스스로"로 세지 않는다
         private var crashReloadPending = false
         /// 다시 불러온 페이지가 다 뜨면 멈춤 상태를 되돌린다
@@ -437,6 +506,14 @@ struct GlassBowl: UIViewRepresentable {
                     let v = String(Int64(at.rounded()))
                     message.webView?.evaluateJavaScript("try { localStorage.setItem('\(Freezer.markerKey)', '\(v)') } catch (e) {}", completionHandler: nil)
                 }
+            case "webstore":
+                // 얼음 단지: save.json 밖의 웹 저장소. 원격 게임이면 안 받고, 형식·크기는 IceJar 가 본다
+                guard !dish.isRemote, let body = message.body as? [String: Any],
+                      let at = IceJar.save(body, for: dish) else { return }
+                // 파일에 쓴 뒤에만 표식을 맞춘다 (다르면 다음 실행 때 파일을 되돌린다)
+                let v = String(Int64(at))
+                message.webView?.evaluateJavaScript("try { localStorage.setItem('\(IceJar.markerKey)', '\(v)') } catch (e) {}",
+                                                    completionHandler: nil)
             case "rumble":
                 // 게임(신뢰하지 않음)이 요청한 진동: 숫자만 받고 범위를 자른다
                 guard let d = message.body as? [String: Any],
@@ -749,7 +826,9 @@ struct GlassBowl: UIViewRepresentable {
             diag?.write("page loaded")
             #endif
             crashReloadPending = false
-            // 페이지를 새로 읽으면 스크립트가 처음부터라 배율을 다시 알린다
+            // 페이지를 새로 읽으면 스크립트가 처음부터라 배율과 패드 보임을 다시 알린다.
+            // 패드 보임은 기본값이 "보임"이라, 숨긴 채로 열거나 게임이 스스로 새로고침하면 탭이 계속 막힌다 (빌드 56)
+            webView.evaluateJavaScript("window.__bingsuPadTouch && __bingsuPadTouch(\(padShown))", completionHandler: nil)
             if dish.isRedBean { MainActor.assumeIsolated { pushStrawScale(webView) } }
             guard repauseOnFinish else { return }
             repauseOnFinish = false

@@ -255,7 +255,10 @@ enum RubyScriptScan {
         var legacyOnly: Bool { legacyCount > 0 && modernCount == 0 }
     }
 
-    private struct CacheEntry: Codable { var size: Int; var mtime: Double; var result: Result }
+    private struct CacheEntry: Codable { var size: Int; var mtime: Double; var result: Result; var scan: Int?; var loose: Int? }
+    /// 검사 규칙을 고치면 올린다 — 올리지 않으면 예전 판단이 캐시에서 그대로 나온다
+    /// (2: 최상위 @@ 검사 추가, 3: 폴더로 나뉜 스크립트도 함께 봄)
+    private static let scanVersion = 3
 
     private static let cacheFile: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("ruby-script-scan.json")
@@ -268,12 +271,39 @@ enum RubyScriptScan {
         let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         lock.lock(); defer { lock.unlock() }
         var cache = (try? JSONDecoder().decode([String: CacheEntry].self, from: Data(contentsOf: cacheFile))) ?? [:]
-        if let hit = cache[file.path], hit.size == size, hit.mtime == mtime { return hit.result }
-        guard let data = try? Data(contentsOf: file), let scripts = decodeScripts(data) else { return nil }
+        // 합쳐진 스크립트 파일이 폴더를 읽는 로더뿐인 게임(Essentials 꼴 `load_scripts_from_folder`)이 있다.
+        // 그러면 로더 한 쪽만 보고 판단하게 되므로 `Data/Scripts/` 의 `.rb` 도 함께 본다 (실측: Xenoverse 1.5.5)
+        let loose = looseScripts(file.deletingPathExtension())
+        if let hit = cache[file.path], hit.size == size, hit.mtime == mtime, hit.scan == scanVersion,
+           hit.loose == loose.count { return hit.result }
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        var scripts = decodeScripts(data) ?? []
+        scripts += loose
+        guard !scripts.isEmpty else { return nil }
         let result = analyze(scripts)
-        cache[file.path] = CacheEntry(size: size, mtime: mtime, result: result)
+        cache[file.path] = CacheEntry(size: size, mtime: mtime, result: result, scan: scanVersion, loose: loose.count)
         if let out = try? JSONEncoder().encode(cache) { try? out.write(to: cacheFile, options: .atomic) }
         return result
+    }
+
+    /// `Data/Scripts/` 안의 `.rb` (번호 순서). 너무 많거나 크면 거기서 멈춘다
+    static func looseScripts(_ dir: URL) -> [(name: String, code: String)] {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue,
+              let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
+        let rb = items.filter { $0.pathExtension.lowercased() == "rb" }
+            .sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: [.numeric, .caseInsensitive]) == .orderedAscending }
+        guard rb.count <= 5_000 else { return [] }
+        var out: [(name: String, code: String)] = []
+        var total = 0
+        for f in rb {
+            guard let data = try? Data(contentsOf: f) else { continue }
+            total += data.count
+            guard total <= 32 << 20 else { break }
+            out.append((f.lastPathComponent, String(decoding: data, as: UTF8.self)))
+        }
+        return out
     }
 
     // MARK: 문법 검사 (tools/rgss-check 로 포켓몬 Z·Wishing Star·어나더 레드·파티! 에서 엔진 [SKIPPED] 와 맞춰 봄)
@@ -282,6 +312,14 @@ enum RubyScriptScan {
     private static let whenColon = try! NSRegularExpression(
         pattern: #"^\s*when\s+(?:[^\s:"',#]+|"[^"]*"|'[^']*')(?:\s*,\s*(?:[^\s:"',#]+|"[^"]*"|'[^']*'))*:(?:\s|$)"#)
     private static let retryWord = try! NSRegularExpression(pattern: #"\bretry\b"#)
+    /// 최상위(클래스·모듈 밖)에서 쓰는 클래스 변수 `@@x` — 1.8 은 받아 줬지만 1.9 부터는 실행할 때
+    /// `class variable access from toplevel (RuntimeError)` 로 멈춘다 (실측: Xenoverse 1.5.5 `004_Win32API.rb:62`)
+    private static let classVarWord = try! NSRegularExpression(pattern: #"@@[A-Za-z_]"#)
+    /// 블록을 여는 줄. `class << self` 도 클래스로 센다(이게 빠지면 `end` 가 바깥 모듈을 닫아 버려 최상위로 잘못 본다)
+    private static let classOpen = try! NSRegularExpression(pattern: #"^\s*(class|module)\b"#)
+    private static let blockOpen = try! NSRegularExpression(pattern: #"^\s*(def|if|unless|while|until|case|for|begin)\b"#)
+    private static let doOpen = try! NSRegularExpression(pattern: #"\bdo\b(\s*\|[^|]*\|)?\s*$"#)
+    private static let endWord = try! NSRegularExpression(pattern: #"^\s*end\b"#)
     /// 1.8 에 없는 문법 (하나라도 있으면 이 게임 스크립트는 신형 Ruby 용)
     private static let modern: [NSRegularExpression] = [
         #"&\.[a-z_]"#,                                       // 안전 호출
@@ -295,8 +333,20 @@ enum RubyScriptScan {
         var legacy = 0, modernCount = 0
         for (name, code) in scripts {
             let lines = code.components(separatedBy: "\n")
+            /// 지금 열려 있는 블록들 (true = class·module)
+            var scope: [Bool] = []
             for (i, raw) in lines.enumerated() {
                 let line = stripComment(raw)
+                if matches(endWord, line) {
+                    if !scope.isEmpty { scope.removeLast() }
+                } else {
+                    if line.contains("@@"), !scope.contains(true), matches(classVarWord, line) {
+                        legacy += 1
+                        if hits.count < 8 { hits.append("\(name):\(i + 1) 최상위 @@") }
+                    }
+                    if matches(classOpen, line) { scope.append(true) }
+                    else if matches(blockOpen, line) || matches(doOpen, line) { scope.append(false) }
+                }
                 if line.contains("when"), matches(whenColon, line) {
                     legacy += 1
                     if hits.count < 8 { hits.append("\(name):\(i + 1) when:") }

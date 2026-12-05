@@ -434,6 +434,10 @@ enum Topping {
                 }
             }
             record.complete = true
+            // 폴더로 나뉜 스크립트를 빙수가 묶어 둔 게임이면, 패치가 .rb 를 바꿨으니 다시 묶는다
+            if touchesScriptFolder(plan.items.map(\.target)), ScriptFolder.rebuild(dish.location) {
+                NSLog("[Topping] \(dish.id) 패치의 .rb 로 스크립트를 다시 묶음")
+            }
             if dish.recipe == .mkxp {
                 // 덮은 뒤 파일로 다시 판단 (스크립트 판단 캐시는 Scripts 파일 크기·수정 시각이 키라 새로 읽는다)
                 record.rubyAfter = rubyText(dish.location)
@@ -457,6 +461,9 @@ enum Topping {
         defer { lock.unlock() }
         guard isImported(dish), let shelfDir = folder(for: dish.id), let last = records(for: dish.id).last else { throw ToppingError.nothingToRevert }
         try undo(last, dish: dish, dir: shelfDir.appendingPathComponent(last.id, isDirectory: true))
+        if touchesScriptFolder(last.replaced + last.added), ScriptFolder.rebuild(dish.location) {
+            NSLog("[Topping] \(dish.id) 되돌린 뒤 스크립트를 다시 묶음")
+        }
         NSLog("[Topping] \(dish.id) 되돌림 \(last.id) ‘\(last.name)’: 원본 \(last.replaced.count) · 지움 \(last.added.count)")
         return last
     }
@@ -558,6 +565,14 @@ extension Topping {
         return "\(p.ruby) \(p.syntax)"
     }
 
+    /// 패치가 `Data/Scripts/` 안의 `.rb` 를 건드리는가 (건드리면 합쳐진 스크립트 파일을 다시 묶어야 한다)
+    static func touchesScriptFolder(_ targets: [String]) -> Bool {
+        targets.contains { t in
+            let key = Listing.key(t)
+            return key.hasPrefix("data/scripts/") && key.hasSuffix(".rb")
+        }
+    }
+
     /// 게임 폴더의 파일 크기 (기준 폴더 안 경로, 소문자·NFC 키)
     static func sizeIndex(_ base: URL) -> [String: Int] {
         var out: [String: Int] = [:]
@@ -591,12 +606,17 @@ extension Topping {
             }
             NSLog("[Topping] 지문 \(plan.dish.id): 원본 파일 \(checked)개 중 크기 같음 \(same)")
             if checked >= 20, Double(same) < Double(checked) * 0.7 {
-                out.append(head + "패치에 적힌 원본 파일 \(checked)개 중 \(same)개만 이 게임과 크기가 같아요.")
+                out.append(head + "패치에 적힌 원본 파일 \(checked)개 중 \(same)개만 이 게임과 크기가 같아요. "
+                           + "패치가 만들어진 게임 버전과 이 게임이 다르다는 뜻이에요.")
             }
         } else {
             let replaced = plan.items.filter(\.replaces)
-            if plan.items.count >= 10, replaced.count * 10 < plan.items.count * 3 {
-                out.append(head + "패치 파일 \(plan.items.count)개 중 \(replaced.count)개만 이 게임에 있어요.")
+            // 바꿀 파일이 거의 없을 때만. 번역 데이터·글꼴·문서를 함께 넣는 한글 패치는 새 파일이 많은 것이 정상이라
+            // (실측: Xenoverse 한글 패치는 스크립트 6개 + mkxp.json 을 바꾸고 나머지 26개가 새 파일) 바꿀 파일 수도 함께 본다
+            if plan.items.count >= 10, replaced.count <= 3, replaced.count * 10 < plan.items.count * 3 {
+                out.append(head + "패치 파일 \(plan.items.count)개 중 \(replaced.count)개만 이 게임에 있어요. "
+                           + "한글 패치는 보통 게임에 이미 있는 파일을 바꾸는데, 이 패치는 거의 다 새 파일이에요 — "
+                           + "게임 버전이 맞지 않을 때 이렇게 되고, 적용해도 게임이 그대로일 수 있어요.")
             } else if replaced.count >= 10 {
                 var same = 0, close = 0
                 for item in replaced {
@@ -608,7 +628,8 @@ extension Topping {
                 let changed = replaced.count - same
                 NSLog("[Topping] 닮은 정도 \(plan.dish.id): 바꿀 \(replaced.count) · 같음 \(same) · 크기 비슷 \(close)/\(changed)")
                 if same * 20 < replaced.count, close * 10 < changed * 3 {
-                    out.append(head + "바꿀 파일 \(replaced.count)개가 이 게임 파일과 거의 닮지 않았어요(같은 파일 \(same)개).")
+                    out.append(head + "바꿀 파일 \(replaced.count)개가 이 게임 파일과 거의 닮지 않았어요(같은 파일 \(same)개). "
+                               + "게임 버전이 다른 패치일 때 이렇게 돼요.")
                 }
             }
         }
@@ -651,6 +672,7 @@ extension Topping {
         let dish = plan.dish
         guard dish.recipe == .mkxp, plan.base.isEmpty,
               let scripts = RGSSProbe.dataScripts(folder: dish.location) else { return [] }
+        if let note = unreadScriptFolder(plan, scripts: scripts) { return [note] }
         let rel = Listing.key(String(scripts.standardizedFileURL.path.dropFirst(dish.location.standardizedFileURL.path.count + 1)))
         guard let item = plan.items.first(where: { Listing.key($0.target) == rel }) else { return [] }
         let head = "이 패치를 적용하면 게임이 시작되지 않을 수 있어요 · "
@@ -669,5 +691,30 @@ extension Topping {
             return [head + "스크립트가 신형 Ruby 문법인데, 이 게임은 옛 Ruby(1.8·1.9)로 실행돼요."]
         }
         return []
+    }
+
+    /// RPG Maker: 패치가 `Data/Scripts/` 폴더에 `.rb` 를 넣는데 이 게임은 스크립트를 한 파일(`Data/Scripts.rxdata`)에서 읽는 경우.
+    /// 그 `.rb` 들은 아무도 읽지 않아 패치가 적용돼도 게임은 그대로다 (실측: Xenoverse 한글 패치 2026-11-29).
+    /// 게임 쪽에 이미 `Data/Scripts/` 폴더가 있거나 스크립트 파일이 폴더를 읽는 짧은 로더(Essentials v21 꼴)면 읽히므로 알리지 않는다
+    static func unreadScriptFolder(_ plan: Plan, scripts: URL) -> String? {
+        let loose = plan.items.filter { item in
+            let key = Listing.key(item.target)
+            return key.hasPrefix("data/scripts/") && key.hasSuffix(".rb")
+        }
+        guard loose.count >= 3 else { return nil }
+        // 빙수가 폴더의 .rb 를 묶어 스크립트 파일을 만들어 둔 게임이면, 패치의 .rb 도 적용 뒤 다시 묶으므로 읽힌다
+        if FileManager.default.fileExists(atPath: plan.dish.location.appendingPathComponent("Data/\(ScriptFolder.markerName)").path) { return nil }
+        var isDir: ObjCBool = false
+        let own = plan.dish.location.appendingPathComponent("Data/Scripts", isDirectory: true)
+        if FileManager.default.fileExists(atPath: own.path, isDirectory: &isDir), isDir.boolValue { return nil }
+        // 게임의 스크립트 파일이 여러 섹션이면 게임은 그 파일로 돌아간다 (로더 한두 쪽짜리가 아니다)
+        guard let size = try? scripts.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 64 << 20,
+              let data = try? Data(contentsOf: scripts),
+              let code = RubyScriptScan.decodeScripts(data), code.count >= 5 else { return nil }
+        let name = scripts.lastPathComponent
+        NSLog("[Topping] \(plan.dish.id) 읽히지 않는 스크립트: 패치 .rb \(loose.count)개 · 게임 섹션 \(code.count)개")
+        return "패치의 스크립트가 이 게임에서는 읽히지 않아요 · "
+            + "이 게임은 스크립트를 \(name) 한 파일에서 읽는데, 이 패치는 Data/Scripts 폴더에 .rb 파일 \(loose.count)개를 넣어요. "
+            + "게임 버전이 맞지 않는 패치예요 — 적용해도 글이 한국어로 바뀌지 않아요."
     }
 }

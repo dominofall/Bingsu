@@ -19,6 +19,8 @@ struct SettingsView: View {
     @AppStorage("spoon.leftHanded") private var leftHanded = false
     @AppStorage(PadPrefs.skinKey) private var skinID: String?
     @AppStorage(PadPrefs.layoutsKey) private var layoutsData: Data?
+    @AppStorage(PadPrefs.padKey) private var padID: String?
+    @ObservedObject private var padLibrary = PadLibrary.shared
     @AppStorage("bingsu.showPerformance") private var showPerformance = false
     @AppStorage(Rumble.key) private var rumble = true
     @AppStorage(Rumble.strengthKey) private var rumbleStrength = 0.7
@@ -32,15 +34,22 @@ struct SettingsView: View {
     @State private var inputSummary = InputView.summary()
     @State private var showEditor = false
 
-    /// 전역 @AppStorage 값들을 PadPrefs 하나로 묶은 바인딩
+    /// 전역 @AppStorage 값들을 PadPrefs 하나로 묶은 값 (패드 id 를 풀지 않은 저장값)
+    private var storedGlobal: PadPrefs {
+        PadPrefs(kind: PadKind(rawValue: kindRaw) ?? .simple, scale: scale, opacity: opacity,
+                 floatingStick: floatingStick, showLabels: showLabels, haptics: haptics, leftHanded: leftHanded,
+                 skin: skinID.flatMap { $0.isEmpty ? nil : $0 }, layouts: PadPrefs.decodeLayouts(layoutsData), pad: padID)
+    }
+
+    /// 전역 패드 설정 바인딩: 읽을 때 패드를 풀고, 쓸 때 흡수한다 (`PadLibrary`)
     private var globalPad: Binding<PadPrefs> {
         Binding(
-            get: { PadPrefs(kind: PadKind(rawValue: kindRaw) ?? .simple, scale: scale, opacity: opacity,
-                            floatingStick: floatingStick, showLabels: showLabels, haptics: haptics, leftHanded: leftHanded,
-                            skin: skinID.flatMap { $0.isEmpty ? nil : $0 }, layouts: PadPrefs.decodeLayouts(layoutsData)) },
-            set: { p in kindRaw = p.kind.rawValue; scale = p.scale; opacity = p.opacity
-                   floatingStick = p.floatingStick; showLabels = p.showLabels; haptics = p.haptics
-                   leftHanded = p.leftHanded; skinID = p.skin; layoutsData = PadPrefs.encodeLayouts(p.layouts) })
+            get: { padLibrary.resolve(storedGlobal) },
+            set: { n in
+                let p = padLibrary.absorb(n, into: storedGlobal)
+                kindRaw = p.kind.rawValue; scale = p.scale; opacity = p.opacity
+                floatingStick = p.floatingStick; showLabels = p.showLabels; haptics = p.haptics
+                leftHanded = p.leftHanded; skinID = p.skin; layoutsData = PadPrefs.encodeLayouts(p.layouts); padID = p.pad })
     }
 
     var body: some View {
@@ -163,33 +172,28 @@ struct SettingsView: View {
     }
 }
 
-/// 가상 패드 조작부: 미리보기 + 종류·크기·불투명도·스틱·설명·진동. 전역 설정과 게임별 설정이 같이 쓴다.
+/// 가상 패드 조작부: 미리보기 + 패드 고르기·배치 편집 + 크기·불투명도·스틱·설명·진동. 전역 설정과 게임별 설정이 같이 쓴다.
+/// 종류·스킨·내 배치·주고받기는 "패드" 한 줄(패드 고르기 시트)로 모았다 (docs/pad-system/DESIGN.md, 2026-12-05).
+/// `prefs` 는 풀린 값이고, 바인딩이 저장할 때 흡수한다 (`PadLibrary.absorb`)
 struct PadPrefsControls: View {
     @Binding var prefs: PadPrefs
     /// "배치 편집" (전역 또는 이 게임). nil 이면 버튼을 숨긴다
     var onEditLayout: (() -> Void)? = nil
+    /// 이 자리 이름 (예: 게임 이름). nil 이면 모든 게임
+    var shareTitle: String? = nil
+    /// 이 설정이 저장되는 곳
+    var target: PadApplyTarget = .global
 
     var body: some View {
         SpoonPreview(prefs: prefs)
             .frame(maxWidth: 360)
             .frame(maxWidth: .infinity)
             .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-        Picker("종류", selection: $prefs.kind) {
-            ForEach(PadKind.allCases, id: \.self) { k in Text(k.label).tag(k) }
-        }
-        VStack(alignment: .leading, spacing: 6) {
-            Text("스킨")
-            SkinPicker(prefs: $prefs)
-        }
-        if let onEditLayout {
-            Button(action: onEditLayout) {
-                HStack {
-                    Label("배치 편집", systemImage: "hand.draw")
-                    Spacer()
-                    Text(layoutStatus).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-        }
+        // 레이아웃 칸: 누르면 바로 바뀌고, 아래 줄에 추가·배치 편집·공유 (일시정지와 같은 것, 사용자 2026-12-05)
+        PadLayoutStrip(prefs: $prefs, target: target,
+                       targetTitle: target == .global ? "모든 게임에 적용돼요" : "\(shareTitle ?? "이 게임")에만 적용돼요",
+                       onEdit: onEditLayout)
+            .padding(.vertical, 4)
         if prefs.kind == .oneHand {
             Text("세로로 들었을 때 엄지 하나로 쓰는 배치예요. 가로로 돌리면 기본 배치로 바뀌어요.")
                 .font(.footnote).foregroundStyle(.secondary)
@@ -208,13 +212,6 @@ struct PadPrefsControls: View {
         .disabled(!prefs.providesStick())
         Toggle("버튼 설명 표시", isOn: $prefs.showLabels)
         Toggle("진동", isOn: $prefs.haptics)
-    }
-
-    /// 이 기기에서 직접 바꾼 배치가 몇 개인지
-    private var layoutStatus: String {
-        let prefix = SpoonLayout.currentIdiom == .pad ? "pad." : "phone."
-        let n = prefs.layouts?.keys.filter { $0.hasPrefix(prefix) }.count ?? 0
-        return n == 0 ? "기본 배치" : "직접 바꾼 배치 \(n)개"
     }
 
     private func sliderRow(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>) -> some View {

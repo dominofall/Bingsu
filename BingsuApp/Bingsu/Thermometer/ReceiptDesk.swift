@@ -13,11 +13,13 @@ final class ReceiptDesk {
             case engine   // RPG Maker 엔진(스크립트) 오류
             case web      // 웹 게임 페이지 오류
             case start    // 게임을 열지 못함
+            case audio    // 게임에 없는 소리 파일 (오류 창을 띄우지 않고 넘겼다, 빌드 62)
             var label: String {
                 switch self {
                 case .engine: return "엔진 오류"
                 case .web: return "페이지 오류"
                 case .start: return "열기 실패"
+                case .audio: return "없는 소리 파일"
                 }
             }
         }

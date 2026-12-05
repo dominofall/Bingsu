@@ -15,6 +15,16 @@ struct ConflictView: View {
                     Text("이 기기와 \(conflict.shelfName) 에 서로 다른 저장 데이터가 있어요. 이어서 할 것을 골라 주세요.")
                         .font(.subheadline).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if gameDiffers {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            Text("두 기기의 게임 버전이 다릅니다. 모두 최신으로 업데이트하거나 버전을 맞춰 주세요. 버전이 다르면 저장 데이터를 못 읽을 수 있어요.")
+                        }
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
                     card(title: "이 기기", side: conflict.local, systemImage: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone") {
                         onChoose(true); dismiss()
                     }
@@ -32,6 +42,13 @@ struct ConflictView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("나중에") { dismiss() } } }
         }
         .tint(Palette.accent)
+    }
+
+    /// 두 기기의 게임 폴더가 서로 다르다 = 한쪽이 다른 버전이다.
+    /// 버전 번호는 게임이 알려 주지 않아 모르므로, 양쪽 값이 다 있을 때만 "다르다"고 본다
+    private var gameDiffers: Bool {
+        guard let a = conflict.local.gameStamp, let b = conflict.cloud.gameStamp else { return false }
+        return a != b
     }
 
     private func card(title: String, side: IglooSide, systemImage: String, action: @escaping () -> Void) -> some View {

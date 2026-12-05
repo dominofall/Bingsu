@@ -38,6 +38,9 @@ final class BrassBowlEngine: ObservableObject {
     @Published private(set) var gameAspect: CGFloat?
     /// 엔진이 마지막으로 알려 준 게임 그림 자리(창 기준 점). 진단 정보용이라 화면을 다시 그리지 않게 Published 가 아니다
     private(set) var gameRect: CGRect?
+    /// 이번에 켠 게임에 빙수 보조 훅(빠른 저장·세이브 카드·진동 …)을 넣었는가. 순정 모드면 거짓 (빌드 56).
+    /// 훅이 없으면 빠른 저장·자동 저장이 답을 받지 못하므로 화면에서도 그 단추를 내놓지 않는다
+    @Published private(set) var helperHooksOn = true
 
     var runningDishID: String? {
         switch phase {
@@ -61,6 +64,12 @@ final class BrassBowlEngine: ObservableObject {
 
     /// 엔진 리소스(공용 폰트·CA 번들)가 든 Assets.bundle
     private var assetsDir: URL? { Self.frameworkBinary?.deletingLastPathComponent().appendingPathComponent("Assets.bundle", isDirectory: true) }
+    /// 엔진 공용 글꼴 폴더 (`Assets.bundle/Fonts`). 글꼴 돌리기(`JamFont`)와 자가 점검이 함께 본다
+    nonisolated static var sharedFontsDir: URL? {
+        frameworkBinary?.deletingLastPathComponent()
+            .appendingPathComponent("Assets.bundle", isDirectory: true)
+            .appendingPathComponent("Fonts", isDirectory: true)
+    }
 
     // MARK: 함수 표
 
@@ -137,8 +146,10 @@ final class BrassBowlEngine: ObservableObject {
         let profile = RubyProfile.detect(folder: game, rgss: rgss, override: DevEnv["BINGSU_RUBY"])
         let screen = rgss == .xp ? "auto" : "544x416"
         NSLog("[BrassBowl] 시작 \(launch.dish.id) rgss=\(rgss.rawValue) ruby=\(profile.ruby) syntax=\(profile.syntax) screen=\(screen)")
+        let hooksOn = DishPrefsStore.shared.prefs(for: launch.dish.id).disableHelperHooks != true && DevEnv["BINGSU_NO_HOOKS"] != "1"
+        helperHooksOn = hooksOn
         ReceiptDesk.shared.noteLaunch(dishID: launch.dish.id, lines: [
-            "rgss=\(rgss.rawValue) ruby=\(profile.ruby) syntax=\(profile.syntax) screen=\(screen) override=\(DevEnv["BINGSU_RUBY"] ?? "-") online=\(DishPrefsStore.shared.prefs(for: launch.dish.id).allowOnline != false ? "on" : "off")"])
+            "rgss=\(rgss.rawValue) ruby=\(profile.ruby) syntax=\(profile.syntax) screen=\(screen) override=\(DevEnv["BINGSU_RUBY"] ?? "-") online=\(DishPrefsStore.shared.prefs(for: launch.dish.id).allowOnline != false ? "on" : "off") hooks=\(hooksOn ? "on" : "off")"])
 
         call("mkxp_resetSessionState")
         setSetting("rubyVersion", profile.ruby)
@@ -316,6 +327,13 @@ final class BrassBowlEngine: ObservableObject {
     /// 크기에 배율을 곱한다. 배율은 파일로 주고 스크립트가 0.5초쯤마다 읽어, 바뀌면 지금 배경음을 같은 곡·새 크기로 다시 부른다
     /// (mkxp-z 는 같은 곡이면 처음부터 다시 틀지 않고 크기만 바꾼다)
     private static let volumeFile = FileManager.default.temporaryDirectory.appendingPathComponent("bingsu-volume.txt")
+    /// 게임에 없는 소리 파일 이름 (volumeScript 의 BingsuAudio 가 한 줄씩 적는다, 빌드 62).
+    /// 한 줄은 "종류 오류클래스 이름" — 이름에 빈칸이 있을 수 있어 맨 뒤에 둔다
+    static let audioMissFile = FileManager.default.temporaryDirectory.appendingPathComponent("bingsu-audio-miss.txt")
+    /// 글 자동 번역 상태 (빌드 61)
+    private var _jamOn = false
+    private var jamTimer: Timer?
+
     private static let volumeScriptFile = FileManager.default.temporaryDirectory.appendingPathComponent("bingsu-volume.rb")
     private static let offlineScriptFile = FileManager.default.temporaryDirectory.appendingPathComponent("bingsu-offline.rb")
 
@@ -643,14 +661,33 @@ final class BrassBowlEngine: ObservableObject {
         @pending = nil
       end
 
+      # 앞쪽에 이미 prepend 된 모듈이 있는지 본다 (Ruby 1.8·1.9 는 false).
+      # - 이미 prepend 된 게임(포켓몬 파티! 032·043)에 alias 를 걸면 무한 재귀 → prepend 사용
+      # - prepend 가 없는데 우리가 먼저 prepend 하면, 뒤늦게 게임이 alias 를 걸 때(포켓몬 Z 한글 패치)
+      #   거꾸로 무한 재귀(SystemStackError) → alias_method 사용 (alias 뒤의 alias·prepend 는 둘 다 안전)
+      def self.prepended?(klass, meth)
+        return false unless klass.respond_to?(:prepend, true)
+        owner = klass.instance_method(meth).owner
+        a = klass.ancestors
+        oi = a.index(owner)
+        ki = a.index(klass)
+        oi && ki && oi < ki
+      rescue Exception
+        false
+      end
+
       def self.hook_map
-        return if @hooked || !defined?(Scene_Map)
+        return if @hooked || !defined?(Scene_Map) || !has(Scene_Map, :update)
         @hooked = true
-        Scene_Map.class_eval do
-          alias_method :bingsu_scoop_update, :update
-          def update(*a)
-            return if BingsuScoop.on_map(self)
-            bingsu_scoop_update(*a)
+        if prepended?(Scene_Map, :update)
+          Scene_Map.send(:prepend, BingsuScoopMap) unless Scene_Map.ancestors.include?(BingsuScoopMap)
+        else
+          Scene_Map.class_eval do
+            alias_method :bingsu_scoop_update, :update
+            def update(*a)
+              return if BingsuScoop.on_map(self)
+              bingsu_scoop_update(*a)
+            end
           end
         end
       end
@@ -994,6 +1031,14 @@ final class BrassBowlEngine: ObservableObject {
       end
     end
 
+    # Scene_Map#update 에 끼어들 모듈 (prepend 를 쓸 수 있는 Ruby 에서만, 위 hook_map)
+    module BingsuScoopMap
+      def update(*a)
+        return if BingsuScoop.on_map(self)
+        super
+      end
+    end
+
     class << Graphics
       alias_method :bingsu_scoop_gupdate, :update
       def update(*a)
@@ -1061,14 +1106,30 @@ final class BrassBowlEngine: ObservableObject {
         c.method_defined?(m) || c.private_method_defined?(m)
       end
 
+      def self.prepended?(klass, meth)
+        return false unless klass.respond_to?(:prepend, true)
+        owner = klass.instance_method(meth).owner
+        a = klass.ancestors
+        oi = a.index(owner)
+        ki = a.index(klass)
+        oi && ki && oi < ki
+      rescue Exception
+        false
+      end
+
       def self.install
         if !@done[:map] && defined?(Scene_Map) && has(Scene_Map, :update)
           @done[:map] = true
-          Scene_Map.class_eval do
-            alias_method :bingsu_card_update, :update
-            def update(*a)
-              BingsuCard.map_frame
-              bingsu_card_update(*a)
+          # 이미 prepend 된 게임만 prepend, 아니면 alias (BingsuScoop.prepended? 주석 참고)
+          if prepended?(Scene_Map, :update)
+            Scene_Map.send(:prepend, BingsuCardMap) unless Scene_Map.ancestors.include?(BingsuCardMap)
+          else
+            Scene_Map.class_eval do
+              alias_method :bingsu_card_update, :update
+              def update(*a)
+                BingsuCard.map_frame
+                bingsu_card_update(*a)
+              end
             end
           end
         end
@@ -1292,6 +1353,14 @@ final class BrassBowlEngine: ObservableObject {
       end
     end
 
+    # Scene_Map#update 에 끼어들 모듈 (prepend 를 쓸 수 있는 Ruby 에서만, 위 install)
+    module BingsuCardMap
+      def update(*a)
+        BingsuCard.map_frame
+        super
+      end
+    end
+
     class << Graphics
       alias_method :bingsu_card_gupdate, :update
       def update(*a)
@@ -1339,6 +1408,8 @@ final class BrassBowlEngine: ObservableObject {
     private func installOverlay(for dish: Dish, rgss: RGSSVersion, ruby: String) {
         writeVolume()
         setenv("BINGSU_VOLUME_FILE", Self.volumeFile.path, 1)
+        try? FileManager.default.removeItem(at: Self.audioMissFile)   // 지난 실행이 남긴 이름
+        setenv("BINGSU_AUDIO_MISS", Self.audioMissFile.path, 1)
         var overlay: [String: Any] = ["rgssVersion": rgss.rawValue]
         // 게임의 mkxp.json 을 읽는다(주석 줄 빼고). 읽을 수 없는데 preloadScript 키가 있으면 스크립트는 건드리지 않는다
         var own: [String: Any] = [:]
@@ -1369,44 +1440,125 @@ final class BrassBowlEngine: ObservableObject {
                 scripts.insert(Self.screenFitScriptFile.path, at: 0)
             }
             scripts.append(Self.volumeScriptFile.path)
-            // 효과음 진동 (빌드 51): 진동표에 있는 이름만 Ruby 가 걸러 엔진 울타리(fence.c)를 거쳐 빙수로 넘긴다
-            sfxSet = RumbleSet.forDish(dish)
-            let rules = Self.sfxRules(sfxSet)
-            let sfxAll = DevEnv["BINGSU_KEYDEBUG"] == "1"
-            setenv("BINGSU_SFX_ALL", sfxAll ? "1" : "0", 1)
-            setenv("BINGSU_SFX_SHAKE", sfxSet.shake ? "1" : "0", 1)
-            if !rules.isEmpty || sfxAll || sfxSet.shake, (try? Self.sfxScript.write(to: Self.sfxScriptFile, atomically: true, encoding: .utf8)) != nil {
-                setenv("BINGSU_SFX_RULES", rules, 1)
-                scripts.append(Self.sfxScriptFile.path)
-            }
-            let online = DishPrefsStore.shared.prefs(for: dish.id).allowOnline != false
-            let extra = online ? (Self.hostScript, Self.hostScriptFile) : (Self.offlineScript, Self.offlineScriptFile)
-            if (try? extra.0.write(to: extra.1, atomically: true, encoding: .utf8)) != nil {
-                scripts.append(extra.1.path)
-            }
+            let prefs = DishPrefsStore.shared.prefs(for: dish.id)
+            let online = prefs.allowOnline != false
+            let helperHooks = prefs.disableHelperHooks != true && DevEnv["BINGSU_NO_HOOKS"] != "1"
             try? FileManager.default.removeItem(at: Self.entrySignalFile)   // 지난 실행이 남긴 신호
             try? FileManager.default.removeItem(at: Self.entryDeleteFile)
-            if (try? Self.entryScript.write(to: Self.entryScriptFile, atomically: true, encoding: .utf8)) != nil {
-                scripts.append(Self.entryScriptFile.path)
-            }
-            if (try? Self.spriteGuardScript.write(to: Self.spriteGuardScriptFile, atomically: true, encoding: .utf8)) != nil {
-                scripts.append(Self.spriteGuardScriptFile.path)
-            }
-            // 빠른 저장/불러오기 (빌드 49). 지난 실행이 남긴 요청·답은 지운다
             try? FileManager.default.removeItem(at: Self.scoopRequestFile)
             try? FileManager.default.removeItem(at: Self.scoopResultFile)
-            if let quick = Scoop.url(dish),
-               (try? Self.scoopScript.write(to: Self.scoopScriptFile, atomically: true, encoding: .utf8)) != nil {
-                setenv("BINGSU_QUICK_REQ", Self.scoopRequestFile.path, 1)
-                setenv("BINGSU_QUICK_RES", Self.scoopResultFile.path, 1)
-                setenv("BINGSU_QUICK_FILE", quick.path, 1)
-                scripts.append(Self.scoopScriptFile.path)
+            if helperHooks {
+                // 효과음 진동 (빌드 51): 진동표에 있는 이름만 Ruby 가 걸러 엔진 울타리(fence.c)를 거쳐 빙수로 넘긴다
+                sfxSet = RumbleSet.forDish(dish)
+                let rules = Self.sfxRules(sfxSet)
+                let sfxAll = DevEnv["BINGSU_KEYDEBUG"] == "1"
+                setenv("BINGSU_SFX_ALL", sfxAll ? "1" : "0", 1)
+                setenv("BINGSU_SFX_SHAKE", sfxSet.shake ? "1" : "0", 1)
+                if !rules.isEmpty || sfxAll || sfxSet.shake, (try? Self.sfxScript.write(to: Self.sfxScriptFile, atomically: true, encoding: .utf8)) != nil {
+                    setenv("BINGSU_SFX_RULES", rules, 1)
+                    scripts.append(Self.sfxScriptFile.path)
+                }
+                if online, (try? Self.hostScript.write(to: Self.hostScriptFile, atomically: true, encoding: .utf8)) != nil {
+                    scripts.append(Self.hostScriptFile.path)
+                }
+                if (try? Self.entryScript.write(to: Self.entryScriptFile, atomically: true, encoding: .utf8)) != nil {
+                    scripts.append(Self.entryScriptFile.path)
+                }
+                if (try? Self.spriteGuardScript.write(to: Self.spriteGuardScriptFile, atomically: true, encoding: .utf8)) != nil {
+                    scripts.append(Self.spriteGuardScriptFile.path)
+                }
+                // 빠른 저장/불러오기 (빌드 49)
+                if let quick = Scoop.url(dish),
+                   (try? Self.scoopScript.write(to: Self.scoopScriptFile, atomically: true, encoding: .utf8)) != nil {
+                    setenv("BINGSU_QUICK_REQ", Self.scoopRequestFile.path, 1)
+                    setenv("BINGSU_QUICK_RES", Self.scoopResultFile.path, 1)
+                    setenv("BINGSU_QUICK_FILE", quick.path, 1)
+                    scripts.append(Self.scoopScriptFile.path)
+                }
+                // 번역한 글 보여 주기 (빌드 61, docs/translate/PLAN.md 5장). 그리는 단계에서만 바꾼다.
+                // **번역은 미리 번역(`JamPrep`)이 미리 해 둔다** — 여기서는 사전을 떨어뜨리기만 한다
+                let jamPrefs = prefs.jam ?? JamPrefs()
+                if JamGate.open, jamPrefs.on == true, JamMessages.folder(dish.location) != nil {
+                    // **Essentials 는 그리는 데를 건드리지 않는다** (docs/translate/patch-plan.md 3.3).
+                    // 게임이 원래 갖고 있는 번역 파일 자리에 끼우고, 한 번 읽으라고 부르기만 한다.
+                    // 기기에서 보니 훅으로는 버튼 일부만 한글이고 대사는 전부 영어였다 (2026-12-03) —
+                    // 대사는 `_MAPINTL` 로 지나가는데 훅은 `_INTL` 만 감쌌고, 열쇠도 절반 넘게 안 맞았다
+                    if JamLoader.tripped(dish.id) {
+                        NSLog("[Jam] 지난 판이 번역을 읽히다 끝까지 못 켜졌어요 — 이번 판은 번역 없이 켭니다: \(dish.id)")
+                    } else {
+                        let dict = JamShelf.load(dish.id)
+                        let began = Date()
+                        // 이름만 있는 줄은 번역하지 않는다(`JamPrep.withoutNouns`). 다만 **사람이 표기를 정해 둔 이름**은
+                        // 그 표기를 넣는다 — 고유명사 사전에서 고른 이름이 이름 칸에도 나오게
+                        // **고유명사 사전에 있는 이름은 번역을 넣지 않는다.** 번역할 줄에서 빼기 전에 번역해 둔
+                        // 이름이 사전에 남아 있어, 그대로 넣으면 이름 칸에 번역기의 짐작이 나온다 —
+                        // 기기에서 `Water→물을 싣다` · `Dragon→큰 뱀` · `Celebi→유명인` · `Fairy→요정` 이 보였다 (2026-12-03).
+                        // 사람이 표기를 정한 이름만 그 표기로 넣는다
+                        // **말투를 화자에 맞춘다** (docs/translate/style-vector-plan.md 범위 3). 사전은 그대로 두고
+                        // 끼우는 자리에서만 고친다 — 사람이 고친 줄은 건드리지 않는다
+                        let toneOn = JamToneStore.fits(source: jamPrefs.src ?? dict.src, target: JamTargets.current)
+                        let tone = toneOn ? JamToneStore.acts(dish.id, game: dish.location) : [:]
+                        var toned = 0, narrated = 0
+                        // 화자가 없는 글(알림 · 도감 · 설명 · 지문)은 "얻었습니다!" 가 아니라 "얻었다!" 로 (사용자 2026-12-04)
+                        func narrate(_ key: String, _ t: String) -> String {
+                            guard !dict.isUserSet(key) else { return t }
+                            let fixed = JamTone.narrate(source: key, t)
+                            if fixed != t { narrated += 1 }
+                            return fixed
+                        }
+                        let slotFix: (([String]) -> ((String, String) -> String)?)? = toneOn
+                            ? { (keys: [String]) -> ((String, String) -> String)? in
+                                guard JamTone.isNarration(keys) else { return nil }
+                                return { narrate($0, $1) }
+                            } : nil
+                        let report = JamMessages.install(dish.location, types: JamMessages.types(for: JamTargets.current), slotFix: slotFix) { key in
+                            if let w = dict.words[key] {
+                                return w.by == .user && w.keepOriginal != true ? w.t : nil
+                            }
+                            guard let t = dict.lookup(key) else { return nil }
+                            if toneOn, JamTone.isAside(key) { return narrate(key, t) }
+                            guard let act = tone[key], act != .keep, !dict.isUserSet(key) else { return t }
+                            let fixed = JamTone.apply(act, source: key, to: t)
+                            if fixed != t { toned += 1 }
+                            return fixed
+                        }
+                        if toneOn { NSLog("[Jam] 말투: 화자를 아는 \(tone.count)줄 가운데 \(toned)줄 · 화자 없는 글 \(narrated)줄을 고쳤어요") }
+                        if let report, report.filled > 0,
+                           (try? JamLoader.script.write(to: JamLoader.scriptFile, atomically: true, encoding: .utf8)) != nil {
+                            try? FileManager.default.removeItem(at: JamBridge.logFile)
+                            setenv("BINGSU_JAM_LOG", JamBridge.logFile.path, 1)
+                            setenv("BINGSU_JAM_FRAGMENT", JamMessages.fragment, 1)
+                            scripts.append(JamLoader.scriptFile.path)
+                            JamLoader.arm(dish.id)
+                            jamOn = true
+                            startJamTimer()
+                            NSLog("[Jam] 번역 파일 끼움: \(dish.id) · \(report.filled)/\(report.total)자리 · 파일 \(report.files)개 · \(Int(Date().timeIntervalSince(began) * 1000))ms")
+                        } else {
+                            NSLog("[Jam] 끼울 번역이 없어요: \(dish.id) · \(report?.filled ?? 0)/\(report?.total ?? 0)자리")
+                        }
+                    }
+                } else if JamGate.open, jamPrefs.on == true,
+                   (try? JamBridge.script.write(to: JamBridge.scriptFile, atomically: true, encoding: .utf8)) != nil {
+                    let n = JamBridge.writeDict(dish.id)
+                    setenv("BINGSU_JAM_DICT", JamBridge.dictFile.path, 1)
+                    setenv("BINGSU_JAM_LOG", JamBridge.logFile.path, 1)
+                    scripts.append(JamBridge.scriptFile.path)
+                    jamOn = true
+                    startJamTimer()
+                    NSLog("[Jam] 번역 켬: \(dish.id) · 사전 \(n)줄")
+                }
+
+                // 세이브 카드 (빌드 49): 게임이 세이브를 쓸 때 옆 정보를 임시 폴더에. 지난 실행이 남긴 것은 그대로 (다음에 옮김)
+                try? FileManager.default.createDirectory(at: SaveCard.inbox, withIntermediateDirectories: true)
+                if (try? Self.cardScript.write(to: Self.cardScriptFile, atomically: true, encoding: .utf8)) != nil {
+                    setenv("BINGSU_CARD_DIR", SaveCard.inbox.path, 1)
+                    scripts.append(Self.cardScriptFile.path)
+                }
+            } else {
+                NSLog("[BrassBowl] 보조 훅 끔 (순정 모드): \(dish.id)")
             }
-            // 세이브 카드 (빌드 49): 게임이 세이브를 쓸 때 옆 정보를 임시 폴더에. 지난 실행이 남긴 것은 그대로 (다음에 옮김)
-            try? FileManager.default.createDirectory(at: SaveCard.inbox, withIntermediateDirectories: true)
-            if (try? Self.cardScript.write(to: Self.cardScriptFile, atomically: true, encoding: .utf8)) != nil {
-                setenv("BINGSU_CARD_DIR", SaveCard.inbox.path, 1)
-                scripts.append(Self.cardScriptFile.path)
+            if !online, (try? Self.offlineScript.write(to: Self.offlineScriptFile, atomically: true, encoding: .utf8)) != nil {
+                scripts.append(Self.offlineScriptFile.path)
             }
             // 진단 정보: 화면 크기·resize·게임이 원하는 크기를 몇 줄만 적는다 (지난 실행 기록은 지운다)
             try? FileManager.default.createDirectory(at: ReceiptDesk.folder, withIntermediateDirectories: true)
@@ -1438,6 +1590,21 @@ final class BrassBowlEngine: ObservableObject {
         if own["RTP"] == nil, let name = dish.rtp, let dir = RTPShelf.folder(named: name) {
             overlay["RTP"] = [dir.path]
         }
+        // 글 자동 번역의 글꼴 (빌드 61, docs/translate/PLAN.md 5.5): 번역이 맞아도
+        // 게임 글꼴에 그 글자가 없으면 두부가 나온다. 엔진은 글자별 폴백이 없고
+        // 윈도 글꼴 이름 22개를 한글 0자인 liberation 에 묶어 두므로(font.cpp:134)
+        // **게임이 지정한 이름 하나만 돌려서는 모자라다**. 게임 자신의 fontSub 는 살린다
+        let jamFont = DishPrefsStore.shared.prefs(for: dish.id).jam ?? JamPrefs()
+        if JamGate.open, jamFont.on == true {
+            let ownSubs = own["fontSub"] as? [String] ?? []
+            let subs = JamFont.subs(game: dish.location,
+                                    shared: Self.sharedFontsDir,
+                                    own: ownSubs, target: JamTargets.currentTarget)
+            if subs.count > ownSubs.count {
+                overlay["fontSub"] = subs
+                NSLog("[Jam] 글꼴 \(JamTargets.current): 게임 \(ownSubs.count)개 + 빙수 \(subs.count - ownSubs.count)개 → \(JamFont.fallback)")
+            }
+        }
         NSLog("[BrassBowl] 설정 덧씌움 \(overlay.keys.sorted()) sf=\((overlay["midiSoundFont"] as? String).map { ($0 as NSString).lastPathComponent } ?? "-") rtp=\((overlay["RTP"] as? [String])?.first.map { ($0 as NSString).lastPathComponent } ?? "-")")
         if let data = try? JSONSerialization.data(withJSONObject: overlay), let json = String(data: data, encoding: .utf8) {
             sym("mkxp_setConfigOverlayJSON", StrFn.self)?(json)
@@ -1457,8 +1624,75 @@ final class BrassBowlEngine: ObservableObject {
         try? String(format: "%.2f", v).write(to: Self.volumeFile, atomically: true, encoding: .utf8)
     }
 
+    /// 게임에 없어서 넘긴 소리 파일 (한 번 읽으면 지운다). Ruby 가 같은 이름은 한 번만, 12줄까지 적는다
+    struct AudioMiss: Equatable {
+        /// bgm·bgs·me·se
+        var kind: String
+        /// 오류 클래스 이름 (Errno::ENOENT 등)
+        var error: String
+        /// 게임이 달라던 이름 (예: Audio/BGM/Battle Tower)
+        var name: String
+        /// 폴더를 뗀 곡 이름
+        var shortName: String { name.split(separator: "/").last.map(String.init) ?? name }
+    }
+
+    static func takeAudioMiss() -> [AudioMiss] {
+        let url = audioMissFile
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 8 * 1024,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        try? FileManager.default.removeItem(at: url)
+        return text.split(whereSeparator: \.isNewline).compactMap { line in
+            let p = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard p.count == 3 else { return nil }
+            return AudioMiss(kind: String(p[0]), error: String(p[1]), name: String(p[2]))
+        }
+    }
+
     /// Ruby 1.8 문법 안에서만 쓴다 (예전 게임은 옛 Ruby 로 돈다)
     private static let volumeScript = """
+    # 빙수: 게임에 없는 소리 파일은 넘긴다 (BrassBowlEngine.volumeScript, 빌드 62)
+    # 엔진은 소리 파일을 못 찾으면 Errno::ENOENT 를 낸다. 게임에 그 곡이 빠져 있을 뿐인데 오류 창이 뜨고 게임이 멈춘다
+    # (어나더 레드 + Deluxe Battle Kit: 체력 적을 때 음악을 되돌리는 길은 파일 검사를 건너뛴다, 2026-12-01 제보).
+    # 그래서 소리 쪽 오류만 골라 넘기고 이름을 적어 둔다. 다른 오류(ArgumentError 등)는 그대로 올린다 —
+    # 게임 스크립트가 그걸 받아 다시 거는 길이 있다(Essentials bgm_play_internal2 의 rescue ArgumentError).
+    # SDLError·MKXPError·PHYSFSError 는 StandardError 가 아니라 Exception 밑이라(binding-util.cpp) 받아서 가려낸다.
+    # Ruby 1.8 문법 안에서만
+    module BingsuAudio
+      @path = ENV["BINGSU_AUDIO_MISS"]
+      @seen = {}
+      @count = 0
+      @classes = []
+      ["Errno::ENOENT", "RGSSError", "SDLError", "PHYSFSError", "MKXPError"].each do |n|
+        begin
+          c = eval(n)
+          @classes << c if c.is_a?(Class)
+        rescue StandardError
+        end
+      end
+      class << self
+        # 넘겨도 되는 오류인가 (소리 파일·스트림 쪽만)
+        def skip?(e)
+          @classes.detect { |c| e.is_a?(c) } ? true : false
+        rescue StandardError
+          false
+        end
+        # 같은 이름은 한 번만 적는다. 줄은 "종류 오류클래스 이름" (이름에 빈칸이 있을 수 있어 맨 뒤)
+        def miss(kind, name, e)
+          nm = name.to_s[0, 160].to_s
+          key = kind + " " + nm
+          return if @seen[key]
+          @seen[key] = true
+          @count += 1
+          line = kind + " " + e.class.to_s + " " + nm
+          BingsuReceipt.add("audio miss " + line) if defined?(BingsuReceipt)
+          System.puts("[bingsu] audio miss " + line) if defined?(System) && System.respond_to?(:puts)
+          return unless @path && @count <= 12
+          File.open(@path, "a") { |f| f.puts(line) }
+        rescue StandardError
+        end
+      end
+    end
+
     # 빙수: 게임별 소리 크기 (BrassBowlEngine.installVolumeScript)
     module BingsuVolume
       @path = ENV["BINGSU_VOLUME_FILE"]
@@ -1496,7 +1730,11 @@ final class BrassBowlEngine: ObservableObject {
           return unless refresh
           Audio.bingsu_bgm_play(*again(@bgm)) if @bgm
           Audio.bingsu_bgs_play(*again(@bgs)) if @bgs
-        rescue StandardError
+        rescue Exception => e
+          # 여기서는 감싸지 않은 엔진 함수를 바로 부르므로 없는 파일을 직접 받는다. 소리 오류만 넘기고 다시 걸지 않는다
+          raise unless BingsuAudio.skip?(e)
+          @bgm = nil
+          @bgs = nil
         end
       end
     end
@@ -1514,16 +1752,34 @@ final class BrassBowlEngine: ObservableObject {
       def bgm_play(name, volume = 100, *rest)
         BingsuVolume.bgm = [name, volume] + rest
         bingsu_bgm_play(name, BingsuVolume.vol(volume), *rest)
+      rescue Exception => e
+        raise unless BingsuAudio.skip?(e)
+        BingsuVolume.bgm = nil
+        BingsuAudio.miss("bgm", name, e)
+        nil
       end
       def bgs_play(name, volume = 100, *rest)
         BingsuVolume.bgs = [name, volume] + rest
         bingsu_bgs_play(name, BingsuVolume.vol(volume), *rest)
+      rescue Exception => e
+        raise unless BingsuAudio.skip?(e)
+        BingsuVolume.bgs = nil
+        BingsuAudio.miss("bgs", name, e)
+        nil
       end
       def me_play(name, volume = 100, *rest)
         bingsu_me_play(name, BingsuVolume.vol(volume), *rest)
+      rescue Exception => e
+        raise unless BingsuAudio.skip?(e)
+        BingsuAudio.miss("me", name, e)
+        nil
       end
       def se_play(name, volume = 80, *rest)
         bingsu_se_play(name, BingsuVolume.vol(volume), *rest)
+      rescue Exception => e
+        raise unless BingsuAudio.skip?(e)
+        BingsuAudio.miss("se", name, e)
+        nil
       end
       def bgm_stop(*a)
         BingsuVolume.bgm = nil
@@ -1718,21 +1974,38 @@ final class BrassBowlEngine: ObservableObject {
       @logged = 0
       class << self
         attr_reader :ready
+        def prepended?(klass, meth)
+          return false unless klass.respond_to?(:prepend, true)
+          owner = klass.instance_method(meth).owner
+          a = klass.ancestors
+          oi = a.index(owner)
+          ki = a.index(klass)
+          oi && ki && oi < ki
+        rescue Exception
+          false
+        end
         def install
           @tries += 1
           @ready = true if @tries > 600
           return unless defined?(Sprite_Character) && Sprite_Character.method_defined?(:update)
           @ready = true
-          Sprite_Character.class_eval do
-            alias_method :bingsu_guard_update, :update
-            def update(*a)
-              bingsu_guard_update(*a)
-            rescue RangeError => e
-              BingsuSpriteGuard.report(self, e)
-              begin
-                self.x = -4096
-                self.y = -4096
-              rescue StandardError
+          # 이미 prepend 된 게임만 prepend, 아니면 alias (BingsuScoop.prepended? 주석 참고)
+          if prepended?(Sprite_Character, :update)
+            unless Sprite_Character.ancestors.include?(BingsuGuardSprite)
+              Sprite_Character.send(:prepend, BingsuGuardSprite)
+            end
+          else
+            Sprite_Character.class_eval do
+              alias_method :bingsu_guard_update, :update
+              def update(*a)
+                bingsu_guard_update(*a)
+              rescue RangeError => e
+                BingsuSpriteGuard.report(self, e)
+                begin
+                  self.x = -4096
+                  self.y = -4096
+                rescue StandardError
+                end
               end
             end
           end
@@ -1758,6 +2031,20 @@ final class BrassBowlEngine: ObservableObject {
           s += " gmap=#{num($game_map, :map_id)} gdisp=#{num($game_map, :display_x)},#{num($game_map, :display_y)}" if $game_map
           s += " player=#{num($game_player, :x)},#{num($game_player, :y)}" if $game_player
           System.puts("[bingsu] " + s) if defined?(System) && System.respond_to?(:puts)
+        rescue StandardError
+        end
+      end
+    end
+
+    # Sprite_Character#update 에 끼어들 모듈 (prepend 를 쓸 수 있는 Ruby 에서만, 위 install)
+    module BingsuGuardSprite
+      def update(*a)
+        super
+      rescue RangeError => e
+        BingsuSpriteGuard.report(self, e)
+        begin
+          self.x = -4096
+          self.y = -4096
         rescue StandardError
         end
       end
@@ -2148,6 +2435,18 @@ final class BrassBowlEngine: ObservableObject {
         textInputActive = false
         guard first else { return }
         NSLog("[BrassBowl] 엔진 끝남 clean=\(clean)")
+        // **끝날 때 남은 기록을 마저 읽는다.** 기록은 2초마다 읽는데, 그 사이에 게임을 닫으면
+        // "읽음" 이 영영 안 넘어와 켜는 중 표시가 남았다 — 멀쩡히 닫은 게임이 다음 판에
+        // 번역 없이 켜졌다 (2026-12-03 기기). 깨끗하게 끝난 판은 죽은 것이 아니므로 표시도 지운다
+        if jamOn {
+            for line in JamBridge.drainLog() {
+                NSLog("[Jam] 루비: \(line)")
+                if JamLoader.isAlive(line) { JamLoader.disarm(id) }
+            }
+            if clean { JamLoader.disarm(id) }
+        }
+        jamOn = false
+        stopJamTimer()
         // 게임이 마지막으로 쓴 Game.rxdata 를 save.json 으로 묶고 iCloud 로 올린다
         if let d = dish {
             IceTray.sync(d, allowUnpack: true)
@@ -2168,6 +2467,45 @@ final class BrassBowlEngine: ObservableObject {
     /// 첫 프레임이 그려졌다
     fileprivate func frameRendered() {
         if case .booting(let id) = phase { phase = .playing(dishID: id) }
+        // 번역 돌리기를 여기서 부르지 않는다 — 엔진의 "프레임 그려짐"은 **한 번만 오는 신호**다
+        // (`app_bridge.cpp:973` 이 exchange(false) 로 비운다. 켤 때와 돌아올 때뿐).
+        // 매 프레임이라고 보고 프레임 수를 세면 영영 돌지 않는다 — 실기기에서 그 증상을 봤다
+        if jamOn { startJamTimer() }
+    }
+
+    // MARK: - 글 자동 번역 (빌드 61)
+
+    /// 이 판에서 번역이 켜져 있나
+    private var jamOn: Bool {
+        get { _jamOn }
+        set { _jamOn = newValue }
+    }
+
+    /// Ruby 가 남긴 기록을 빙수 로그로 옮긴다. **Ruby 가 조용하면 무엇이 걸렸는지 알 수가 없다** —
+    /// 1·2층이 통째로 안 걸린 것을 실기기에서야 알았다. 번역은 여기서 하지 않는다(미리 번역이 한다)
+    private static let jamEvery: TimeInterval = 2.0
+
+    private func startJamTimer() {
+        guard jamOn, jamTimer == nil else { return }
+        let t = Timer(timeInterval: Self.jamEvery, repeats: true) { _ in
+            Task { @MainActor in BrassBowlEngine.shared.jamTick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        jamTimer = t
+    }
+
+    private func stopJamTimer() {
+        jamTimer?.invalidate()
+        jamTimer = nil
+    }
+
+    private func jamTick() {
+        guard jamOn else { return }
+        for line in JamBridge.drainLog() {
+            NSLog("[Jam] 루비: \(line)")
+            // 번역 파일을 읽힌 판이 무사히 돌고 있다 — 켜는 중 표시를 지운다
+            if JamLoader.isAlive(line), let id = runningDishID { JamLoader.disarm(id) }
+        }
     }
 
     private func registerCallbacks() {

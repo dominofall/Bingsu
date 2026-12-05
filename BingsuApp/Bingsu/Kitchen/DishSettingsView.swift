@@ -3,7 +3,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 import WebKit
 
-/// 게임 하나의 설정. 순서: 표지 › 저장 데이터(로컬 게임만) › 조작(패드·컨트롤러·키보드·진동) › 소리·화면 › 인터넷.
+/// 게임 하나의 설정. 순서: 표지 › 저장 데이터(로컬 게임만) › 조작(패드·컨트롤러·키보드·진동) › 소리·화면 › 인터넷 › 번역.
 /// 게임 목록에서 게임칩을 꾹 눌러 › 이 게임 설정으로 열거나, 게임 중 일시정지 › 이 게임 설정 더 보기로 연다.
 /// 게임 중에 열었을 때만 맨 아래에 성능 기록과 진단 정보가 더 보인다 (화질·프레임 제한은 일시정지 화면에).
 struct DishSettingsView: View {
@@ -41,12 +41,18 @@ struct DishSettingsView: View {
     }
     private var usesOwnPad: Binding<Bool> {
         Binding(get: { prefs.pad != nil },
-                set: { on in store.update(dish.id) { $0.pad = on ? ($0.pad ?? PadPrefs.global()) : nil } })
+                set: { on in
+                    // 켜면 지금 이 게임에 쓰이는 값(게임에 맞는 배치 규칙까지 거친 것)에서 시작한다
+                    if on { if prefs.pad == nil { store.setPad(store.effectivePad(for: dish), for: dish.id) } }
+                    else { store.update(dish.id) { $0.pad = nil } }
+                })
     }
+    /// 이 게임만의 패드 설정 (풀린 값). 쓸 때 흡수해 저장한다 (`DishPrefsStore.setPad`)
     private var ownPad: Binding<PadPrefs> {
-        Binding(get: { prefs.pad ?? PadPrefs.global() },
-                set: { p in store.update(dish.id) { $0.pad = p } })
+        Binding(get: { _ = library.presets; return store.effectivePad(for: dish.id) },
+                set: { p in store.setPad(p, for: dish.id) })
     }
+    @ObservedObject private var library = PadLibrary.shared
 
     private enum SilentChoice: Hashable { case global, on, off }
     @AppStorage(BingsuApp.playInSilentKey) private var globalPlayInSilent = false
@@ -70,6 +76,13 @@ struct DishSettingsView: View {
                     }
                     NotificationCenter.default.post(name: BingsuApp.soundPrefsChanged, object: nil)   // 켜진 게임에도 바로
                 })
+    }
+
+    /// 이 게임만의 패드 설정을 끄면 어떤 배치로 열리는지. 전역 종류를 고른 적이 없으면
+    /// 게임에 맞는 배치 규칙(`CutlerySet.suggestedKind(for:)`)이 정한다
+    private var padHint: String {
+        if PadPrefs.globalKindChosen { return "설정 › 가상 패드의 패드를 따라요. 그 패드를 바꾸면 이 게임도 따라가요." }
+        return "패드를 고른 적이 없어서 이 게임에 맞는 '\(CutlerySet.suggestedKind(for: dish).label)' 배치로 열려요"
     }
 
     var body: some View {
@@ -97,16 +110,22 @@ struct DishSettingsView: View {
                 }
 
                 // 저장 데이터: 가장 자주 찾는 것이라 표지 바로 아래 (로컬 게임만)
-                if !dish.isRemote { FreezerSection(model: freezerModel) }
+                // onReceipt 가 있으면 게임 중에 연 설정이다 (게임을 끝내면 이 시트도 닫힌다)
+                if !dish.isRemote { FreezerSection(model: freezerModel, inGame: onReceipt != nil) }
 
                 Section {
-                    Toggle(isOn: usesOwnPad) {
-                        Text("이 게임만의 패드 설정")
-                        Text(usesOwnPad.wrappedValue ? "아래 설정은 이 게임에만 적용돼요" : "끄면 설정 > 가상 패드의 값을 따라요")
+                    // 모든 게임과 같음 = 전역을 따른다, 이 게임만 따로 = 패드를 따로 가리킨다 (docs/pad-system/DESIGN.md)
+                    Picker("가상 패드", selection: usesOwnPad) {
+                        Text("모든 게임과 같음").tag(false)
+                        Text("이 게임만 따로").tag(true)
                     }
+                    .pickerStyle(.segmented)
                     if usesOwnPad.wrappedValue {
-                        PadPrefsControls(prefs: ownPad, onEditLayout: { showEditor = true })
-                        Button("기본 설정 값으로 되돌리기") { ownPad.wrappedValue = PadPrefs.global() }
+                        PadPrefsControls(prefs: ownPad, onEditLayout: { showEditor = true },
+                                         shareTitle: dish.title, target: .dish(dish.id))
+                    } else {
+                        LabeledContent("패드", value: library.current(store.effectivePad(for: dish)).name + (PadPrefs.globalKindChosen ? " (모든 게임)" : ""))
+                        Text(padHint).font(.footnote).foregroundStyle(.secondary)
                     }
                     // 터치 조작 (docs/engines/IMPLEMENTATION-touch.md §8): 새 모양 Electron 게임만
                     if dish.isRedBean, let found = dish.electron?.inputStyle, !syrup.hides("inputStyle") {
@@ -200,6 +219,37 @@ struct DishSettingsView: View {
                         Text(dish.recipe == .mkxp && allowsOnlineToggle
                              ? "온라인 접속은 게임을 처음 켤 때 적용돼요. 이미 켰다면 빙수를 완전히 닫았다 다시 열어 주세요."
                              : "바꾼 값은 게임을 다시 켜면 적용돼요.")
+                    }
+                }
+
+                // 번역 (빌드 61). 미리 번역해 둔 글을 화면에 뿌릴 때만 바꾸고 게임이 쓰는 원래 문자열은 건드리지 않는다.
+                // 섹션 본체는 Kitchen/JamSettingsView.swift 에 따로 뒀다 — 안에 들어가는 화면이 둘 더 있어서
+                // 닫혀 있는 동안은 칸을 숨긴다(`JamGate`)
+                if JamGate.open { JamSection(dish: dish) }
+
+                if dish.recipe == .mkxp {
+                    Section {
+                        Toggle(isOn: Binding(get: { prefs.disableHelperHooks == true },
+                                             set: { on in store.update(dish.id) { $0.disableHelperHooks = on ? true : nil } })) {
+                            Text("빙수 보조 훅 끄기")
+                            Text("빠른 저장·자동 저장·진동·자동 키보드 등을 끄고 순정으로 실행해요")
+                        }
+                    } header: {
+                        Text("호환성")
+                    } footer: {
+                        Text("게임이 켜지지 않거나 스크립트 오류가 날 때 켜 보세요. 게임을 처음 켤 때 적용되므로, 이미 켰다면 빙수를 완전히 닫았다 다시 열어 주세요.")
+                    }
+                } else {
+                    Section {
+                        Toggle(isOn: Binding(get: { prefs.disableCanvasSnapshot != true },
+                                             set: { on in store.update(dish.id) { $0.disableCanvasSnapshot = on ? nil : true } })) {
+                            Text("그림 겹침 보정")
+                            Text("iPhone 브라우저 엔진에서 효과 그림이 두 번 찍히는 것을 막아요")
+                        }
+                    } header: {
+                        Text("호환성")
+                    } footer: {
+                        Text("화면이 이상하게 그려지면 꺼 보세요. 바꾼 값은 게임을 다시 켜면 적용돼요.")
                     }
                 }
 

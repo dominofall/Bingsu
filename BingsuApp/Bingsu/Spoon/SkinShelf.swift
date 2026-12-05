@@ -57,6 +57,8 @@ enum SkinShelf {
         /// zip 에 든 `layouts.json` (적용은 화면이 묻고 한다)
         let layouts: [String: PadArrangement]?
         let warnings: [String]
+        /// 배치 코드(`PadCode`)로 받은 것 (파일이 아니라 글자). 스킨은 앱에 든 것만 실린다
+        var fromCode = false
     }
 
     // MARK: 캐시
@@ -478,9 +480,18 @@ enum SkinShelf {
         changed(id)
     }
 
-    /// 스킨 폴더를 `.bingsuskin` 으로 묶는다. 앱에 든 스킨도 된다(양식 용도). `layouts` 가 있으면 `layouts.json` 으로 함께
-    static func exportZip(id: String, layouts: [String: PadArrangement]? = nil) throws -> URL {
-        guard let folder = folder(for: id) else { throw Rejection(reason: "스킨을 찾지 못했어요") }
+    /// 스킨 폴더를 `.bingsuskin` 으로 묶는다. 앱에 든 스킨도 된다(양식 용도). `layouts` 가 있으면 `layouts.json` 으로 함께.
+    /// `nameSuffix` 를 주면 파일 이름을 `<스킨 id>-<suffix>` 로 한다 (예: `ice-모든 게임`).
+    /// 고른 스킨이 이 기기에 없으면(지운 스킨·예전 설정에 남은 id) 화면에 그려지는 것과 같게 기본 스킨으로 내보낸다
+    static func exportZip(id wanted: String, layouts: [String: PadArrangement]? = nil, nameSuffix: String? = nil) throws -> URL {
+        var id = wanted
+        var found = folder(for: id)
+        if found == nil, let fallback = folder(for: SpoonSkin.defaultID) {
+            log("\(wanted) 가 이 기기에 없어요 → 기본 스킨으로 내보내기")
+            id = SpoonSkin.defaultID
+            found = fallback
+        }
+        guard let folder = found else { throw Rejection(reason: "스킨을 찾지 못했어요") }
         let fm = FileManager.default
         try fm.createDirectory(at: exportDir, withIntermediateDirectories: true)
         let tmp = exportDir.appendingPathComponent(id, isDirectory: true)
@@ -492,11 +503,21 @@ enum SkinShelf {
             try fm.copyItem(at: folder.appendingPathComponent(n), to: tmp.appendingPathComponent(n))
         }
         if let layouts, !layouts.isEmpty { try PadArrangementFile.encode(layouts).write(to: tmp.appendingPathComponent("layouts.json")) }
-        let out = exportDir.appendingPathComponent(id + ".bingsuskin")
+        let stem = sanitizeExportName(nameSuffix.map { "\(id)-\($0)" }) ?? id
+        let out = exportDir.appendingPathComponent(stem + ".bingsuskin")
         try? fm.removeItem(at: out)
         try fm.zipItem(at: tmp, to: out, shouldKeepParent: false)
         log("내보내기 \(out.lastPathComponent) · 배치 \(layouts?.count ?? 0)")
         return out
+    }
+
+    private static func sanitizeExportName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"[/\\:?*"<>|]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".- "))
+        guard !cleaned.isEmpty else { return nil }
+        return String(cleaned.prefix(60))
     }
 
     /// zip 안에 skin.json 이 있는지 (게임 가져오기가 풀기 전에 스킨인지 알아본다). 루트 또는 폴더 하나 아래

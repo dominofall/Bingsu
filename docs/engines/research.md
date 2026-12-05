@@ -81,7 +81,10 @@ empo(같은 작성자의 런처)는 이 코어로 "RPG Maker XP, VX, VX Ace" 를
 | 기본 글꼴 | RTP 없음(시스템 글꼴) | RTP `UmePlus Gothic` [추정] | RTP `VL Gothic` [추정] |
 | 동영상 | 없음 | 없음 | `Graphics.play_movie`(.ogv) |
 
-- 글꼴: 엔진은 게임 `Fonts/` → 공용 글꼴(빙수가 넘기는 `Assets.bundle/Fonts`: `liberation.ttf`, `wqymicrohei.ttf` — 후자에 한글 포함 [추정]) 순으로 찾는다. 기본 이름이 없으면 대체 글꼴로 그린다(`src/display/font.cpp:845, 958`).
+- 글꼴: 엔진은 게임 `Fonts/` → 공용 글꼴(빙수가 넘기는 `Assets.bundle/Fonts`) 순으로 찾는다 — 공용 폴더가 게임·RTP **뒤에** 붙으므로 같은 이름이면 게임이 이긴다(`sharedstate.cpp:158`) [확인]. 기본 이름이 없으면 대체 글꼴로 그린다(`src/display/font.cpp:845, 958`).
+  - `wqymicrohei.ttf`(가족 이름 `WenQuanYi Micro Hei`)에 **한글 음절 11,172 전부**가 들어 있다 [확인 2026-11-30, cmap 직접 셈]. 라틴 확장·키릴·한자 20,932 자도 덮는다. `liberation.ttf` 는 라틴·키릴만이고 한글·한자는 0자.
+  - 못 찾은 이름은 조용히 `liberation.ttf` 로 간다(`font.cpp:558`). 게다가 엔진이 **윈도 글꼴 이름 22개를 기본값으로 그 글꼴에 묶어 둔다**(`font.cpp:134`) — Arial 을 쓰는 게임은 그냥 두면 한글이 안 나온다 [확인].
+  - `fontSub` 는 `"from>to"` 문자열 배열이고 읽을 때 전부 소문자로 바뀐다(`config.cpp:415`). 겹치면 뒤에 넣은 것이 이긴다. **글자별 폴백은 없다** [확인].
 - `Game.ini` 제목: 일본 게임은 Shift-JIS, 한글판은 CP949 인 경우가 많다 [추정]. 엔진은 인코딩을 따로 판별하지만(`config.cpp` "Could not determine encoding of Game.Title"), 빙수 `RecipeDetector.iniTitle` 은 UTF-8 로만 읽어 실패하면 폴더 이름이 제목이 된다 [확인].
 - 저장 형식은 Marshal 이라 PC 세이브와 바이트 그대로 호환(XP 와 같음) [추정].
 

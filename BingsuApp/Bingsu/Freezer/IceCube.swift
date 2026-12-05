@@ -71,7 +71,7 @@ enum IceCubes {
         case running, badName, tooLarge, notForGame, writeFailed, empty
         var errorDescription: String? {
             switch self {
-            case .running: return "게임이 켜져 있어요. 게임을 끝낸 뒤에 해 주세요."
+            case .running: return "게임이 켜져 있어요. 세이브 파일은 게임을 끝낸 뒤에 넣거나 바꾸거나 지울 수 있어요."
             case .badName: return "넣을 수 없는 파일 이름이에요."
             case .tooLarge: return "파일이 너무 커요. 16MB 이하 세이브 파일만 넣을 수 있어요."
             case .notForGame: return "이 게임의 세이브 파일이 아니에요."
@@ -315,10 +315,28 @@ enum IceCubes {
 final class SaveDoor: ObservableObject {
     static let shared = SaveDoor()
     @Published var runningFolder: String?
+    /// 세이브 화면의 "끝내고 넣기": 켜 둔 게임을 끝내 달라는 부탁. 게임 화면을 들고 있는 게임 목록이 받아서 끝낸다
+    @Published var quitRequest: QuitRequest?
+
+    /// 끝낼 게임과, 끝낸 뒤에 다시 열어 줄 화면.
+    /// 게임 중에 연 설정 시트는 게임이 끝나면서 같이 닫히므로, 그때는 목록이 세이브 파일 화면을 다시 연다
+    struct QuitRequest: Identifiable {
+        let id = UUID()
+        let dish: Dish
+        /// 끝낸 뒤 그 게임의 세이브 파일 화면을 다시 연다
+        var reopenSaves = false
+        /// 다시 연 화면에서 곧바로 파일 선택기까지 띄운다 (넣기였을 때)
+        var pickAfter = false
+    }
 
     func isRunning(_ dish: Dish) -> Bool {
         runningFolder == dish.dataPathApp
             || BrassBowlEngine.shared.runningDishID.map { id in id == dish.id } == true
+    }
+
+    /// 게임을 끝내 달라고 목록에 알린다. 끝났는지는 `isRunning` 으로 다시 본다
+    func requestQuit(_ dish: Dish, reopenSaves: Bool = false, pickAfter: Bool = false) {
+        quitRequest = QuitRequest(dish: dish, reopenSaves: reopenSaves, pickAfter: pickAfter)
     }
 }
 

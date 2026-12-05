@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 struct MenuBoardView: View {
     @EnvironmentObject private var menu: MenuBoardStore
     @ObservedObject private var prefs = DishPrefsStore.shared
+    /// 켜 둔 게임을 알려 주는 곳. 세이브 화면이 "끝내고 넣기"를 부탁하면 여기로 온다 (Freezer/IceCube.swift)
+    @ObservedObject private var door = SaveDoor.shared
     /// 켜 둔 게임. 홈으로 나가면 showBowl 만 false 가 되고 게임은 멈춘 채 살아 있다.
     @State private var running: Dish?
     @State private var showBowl = false
@@ -18,6 +20,9 @@ struct MenuBoardView: View {
     @StateObject private var delivery = Delivery()
     @State private var showDelivery = false
     @State private var showSettings = false
+    @State private var showJam = false
+    @State private var showJamSoon = false
+    @State private var showControllerSoon = false
     /// iPhone: "iPad 컨트롤러" 전체 화면 (Spoon/TableSpoonView.swift). iPad: iPhone 의 연결 물음
     @State private var showTableSpoon = false
     @ObservedObject private var table = TableSpoonLink.shared
@@ -66,7 +71,7 @@ struct MenuBoardView: View {
     private let chipMin: CGFloat = 150, chipSpacing: CGFloat = 18
     private var columns: [GridItem] { [GridItem(.adaptive(minimum: chipMin, maximum: UIDevice.current.userInterfaceIdiom == .pad ? 280 : 220), spacing: chipSpacing, alignment: .top)] }
     /// 홈이 보이고 시트가 하나도 없을 때만 컨트롤러 입력을 받는다
-    private var homeActive: Bool { !showBowl && !showSettings && !showDelivery && !showPicker && !showAddMenu && !showAddWeb && !showDownload && !showTableSpoon && !showWhatsNew && editing == nil && deleting == nil && conflict == nil && patching == nil && saveSheet == nil }
+    private var homeActive: Bool { !showBowl && !showSettings && !showJam && !showJamSoon && !showControllerSoon && !showDelivery && !showPicker && !showAddMenu && !showAddWeb && !showDownload && !showTableSpoon && !showWhatsNew && editing == nil && deleting == nil && conflict == nil && patching == nil && saveSheet == nil }
     /// 칩 수 = 게임 수 + "게임 추가" 칩
     private var chipCount: Int { menu.dishes.isEmpty ? 0 : menu.dishes.count + 1 }
 
@@ -95,6 +100,8 @@ struct MenuBoardView: View {
         }
         // 세이브 파일 화면이 켜져 있는 게임의 파일을 바꾸지 않게 (Freezer/IceCube.swift)
         .onChange(of: running?.dataPathApp, initial: true) { _, f in SaveDoor.shared.runningFolder = f }
+        // 세이브 화면의 "끝내고 넣기": 게임을 끝내는 일은 게임 화면을 들고 있는 여기서 한다
+        .onChange(of: door.quitRequest?.id) { _, _ in quitForSaves() }
         // 게임별 "무음 모드에서도 소리 재생": 게임이 보일 때 그 게임 값, 홈이면 전역 값으로 오디오 세션을 맞춘다
         .onChange(of: showBowl ? running?.id : nil) { _, id in
             BingsuApp.audioDishID = id
@@ -115,6 +122,19 @@ struct MenuBoardView: View {
     private func wentHome(_ dish: Dish) {
         withAnimation(.easeOut(duration: 0.2)) { showBowl = false }
         if nav.connected { nav.focus = menu.dishes.firstIndex(where: { $0.id == dish.id }) }
+    }
+
+    /// 세이브 화면에서 "끝내고 넣기"를 고른 뒤: 게임을 끝낸다.
+    /// 게임 중에 연 설정 시트는 게임과 함께 닫히므로, 부탁받았으면 세이브 파일 화면을 다시 열어 준다
+    private func quitForSaves() {
+        guard let r = door.quitRequest else { return }
+        door.quitRequest = nil
+        if running?.dataPathApp == r.dish.dataPathApp { running = nil; showBowl = false }
+        guard r.reopenSaves else { return }
+        // 게임 화면이 걷히고 시트가 다 닫힌 뒤에 연다 (닫히는 중에 띄우면 무시된다)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            saveSheet = SaveSheetItem(dish: r.dish, start: r.pickAfter ? .pick : nil)
+        }
     }
 
     /// RPG Maker XP 엔진은 한 번 끝나면 이번 실행에서 다시 켤 수 없다. 그 때문에 막거나 물어야 하면 true
@@ -209,10 +229,23 @@ struct MenuBoardView: View {
                     Button { showAddMenu = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel("게임 가져오기")
                 }
+                // 번역 — 미리 번역은 몇 시간짜리라 게임마다 설정을 열어 보고 있을 수 없다.
+                // 어디까지 갔는지 여기서 바로 본다 (사용자 2026-12-01)
+                // **닫혀 있는 동안은 단추도 뺀다** (사용자 2026-12-04, 빌드 61 — 처음에는 단추를 두고 "개발 중"이라 하려 했다가 뺐다)
+                if JamGate.open {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showJam = true } label: { Image(systemName: "character.book.closed") }
+                            .accessibilityLabel("번역")
+                    }
+                }
+                // 컨트롤러 — 기능은 `feature/iphone-controller` 브랜치에 있다(TableSpoonStub 머리말).
+                // 안 되는 동안은 단추도 뺀다 (사용자 2026-12-04, 빌드 61)
                 if TableSpoon.canRemote {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { showTableSpoon = true } label: { Image(systemName: "gamecontroller") }
-                            .accessibilityLabel("iPad 컨트롤러")
+                        Button {
+                            if TableSpoon.canRemote { showTableSpoon = true } else { showControllerSoon = true }
+                        } label: { Image(systemName: "gamecontroller") }
+                            .accessibilityLabel("컨트롤러")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -269,6 +302,18 @@ struct MenuBoardView: View {
             let target = updateTarget; updateTarget = nil
             if let url { startImport(url, preferring: target) }
         }.frame(width: 0, height: 0))
+        .sheet(isPresented: $showJam) { JamHomeView() }
+        // 번역 — 컨트롤러 단추와 같은 꼴로 "아직 안 됐다"고 말한다 (사용자 2026-12-04)
+        .alert("아직 개발 중인 기능이에요", isPresented: $showJamSoon) {
+            Button("알겠어요", role: .cancel) {}
+        } message: {
+            Text("해외 게임을 한국어로 번역하는 기능은 준비하고 있어요.")
+        }
+        .alert("아직 개발 중인 기능이에요", isPresented: $showControllerSoon) {
+            Button("알겠어요", role: .cancel) {}
+        } message: {
+            Text("아이폰을 컨트롤러로 쓰는 기능은 준비하고 있어요.")
+        }
         .sheet(isPresented: $showSettings) {
             SettingsView(dishes: menu.dishes) { folder in
                 if running?.dataPathApp == folder { running = nil; showBowl = false }
@@ -689,5 +734,6 @@ struct AddGameChip: View {
 struct SaveSheetItem: Identifiable {
     let id = UUID()
     let dish: Dish
-    let start: SaveFilesView.Start
+    /// 화면이 뜨자마자 할 일. nil 이면 세이브 파일 화면만 연다 ("끝내고 바꾸기·지우기" 뒤)
+    var start: SaveFilesView.Start?
 }

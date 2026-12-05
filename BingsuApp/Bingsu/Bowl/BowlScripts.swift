@@ -15,20 +15,27 @@ enum BowlScripts {
         return """
         (() => {
           const PREFIX = \(jsString(keyPrefix));
+          // 냉동실 스냅샷은 원래 getItem 으로 읽는다. 디버그 순간이동(resonanceWarp)이 게임에게만 위치를 바꿔 보여 줄 때
+          // 바뀐 세이브가 save.json 으로 새지 않게 하려는 것이다 (이 스크립트가 그보다 먼저 돈다)
+          const rawGet = Storage.prototype.getItem;
           const FREEZER = \(freezer ? "true" : "false");
           const DESKTOP = \(desktopSpoof ? "true" : "false");
           // RPG Maker MV·MZ 는 document 에서 키를 듣는다 (window 에 보낸 이벤트는 document 로 내려가지 않음)
           const KEYS_TO_DOCUMENT = \(keysToDocument ? "true" : "false");
           const restore = FREEZER ? \(restoreJSON) : null;
           // 냉동실 → localStorage (앱 파일이 진실의 원천: 5초마다 갱신되므로 최대 5초 손실)
-          // MARK 는 네이티브가 save.json 을 쓴 시각. 파일 시각과 다르면 파일이 바뀐 것(되돌리기·가져오기)이라 파일로 덮는다.
+          // MARK 는 네이티브가 save.json 을 쓴 시각. 파일이 더 새로우면(되돌리기·가져오기·iCloud) 파일로 덮는다.
+          // 같지 않다가 아니라 "더 새로울 때만" 덮는 게 중요하다 (2026-12-01 제보):
+          // restore 는 게임을 열 때 한 번 박히는데 MARK 는 5초마다 갱신되므로, 열고 5초면 둘이 어긋난다.
+          // 같지 않다로 보면 그 뒤 다시 불러올 때마다(메모리 부족으로 죽거나 게임이 스스로 새로고침)
+          // 지금 세이브를 지우고 "게임을 연 순간"으로 되돌려 버린다.
           const MARK = \(jsString(Freezer.markerKey));
           let restored = "none";
           try {
             if (restore) {
               const mine = Object.keys(localStorage).filter(k => k.startsWith(PREFIX));
               const mark = localStorage.getItem(MARK);
-              if (!mine.length || mark !== String(restore.at)) {
+              if (!mine.length || !(Number(mark) >= restore.at)) {
                 for (const k of mine) localStorage.removeItem(k);
                 for (const [k, v] of Object.entries(restore.data)) localStorage.setItem(k, v);
                 localStorage.setItem(MARK, String(restore.at));
@@ -82,9 +89,21 @@ enum BowlScripts {
           let PAUSED = false, resumedGap = false; const pendingRAF = []; const contexts = new Set();
           // 게임별 소리 크기: 컨텍스트마다 destination 앞에 GainNode 를 하나 끼우고 게임에는 그것을 destination 으로 보여 준다
           let VOLUME = \(min(1, max(0, volume))); const masters = new WeakMap();
+          // **재우는 것만으로는 소리가 안 꺼진다.** 웹 게임은 자동재생 정책 때문에 멈춘 컨텍스트를
+          // 계속 `resume()` 으로 되살린다 — 기기 로그에서 `suspended` 바로 뒤에 `running` 이 같은
+          // 밀리초에 찍혔다(2026-12-02 레조넌스). 그래서 일시정지에도 게임 종료에도 브금이 남았다.
+          //
+          // 게임과 싸우지 않고 **우리 볼륨 노드를 0 으로 내린다.** 게임은 이 노드를 모르므로 되살릴 수 없다
+          const applyGain = () => {
+            const v = PAUSED ? 0 : VOLUME;
+            for (const c of contexts) {
+              const g = masters.get(c); if (!g) continue;
+              try { g.gain.setValueAtTime(v, c.currentTime); } catch (e) { g.gain.value = v; }
+            }
+          };
           const setVolume = (v) => {
             const n = Number(v); VOLUME = Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
-            for (const c of contexts) { const g = masters.get(c); if (g) try { g.gain.setValueAtTime(VOLUME, c.currentTime); } catch (e) { g.gain.value = VOLUME; } }
+            applyGain();
           };
           const rafOrig = window.requestAnimationFrame.bind(window);
           const cafOrig = window.cancelAnimationFrame.bind(window);
@@ -119,7 +138,7 @@ enum BowlScripts {
               const c = Reflect.construct(t, args); contexts.add(c);
               try {
                 const real = c.destination, g = c.createGain();
-                g.gain.value = VOLUME; g.connect(real); masters.set(c, g);
+                g.gain.value = PAUSED ? 0 : VOLUME; g.connect(real); masters.set(c, g);
                 // 채널 수 등 destination 고유 값을 읽는 게임을 위해 진짜 것을 비춰 준다
                 for (const k of ["maxChannelCount"]) { try { Object.defineProperty(g, k, { get: () => real[k] }); } catch (e) {} }
                 Object.defineProperty(c, "destination", { configurable: true, get: () => g });
@@ -156,6 +175,7 @@ enum BowlScripts {
           let kickTimer = 0;
           const kickAudio = () => {
             if (PAUSED || document.hidden) return;
+            post("bowl", { event: "audio", msg: "kick (hidden=" + document.hidden + ")" });
             for (const c of contexts) {
               if (c.state === "interrupted" || c.state === "suspended") {
                 try { c.resume().then(() => post("bowl", { event: "audio", msg: "resumed " + c.state }), (e) => post("bowl", { event: "audio", msg: "resume failed " + e })); } catch (e) {}
@@ -188,10 +208,14 @@ enum BowlScripts {
           document.addEventListener("visibilitychange", kickSoon);
           const pause = () => {
             if (PAUSED) return; PAUSED = true;
+            post("bowl", { event: "audio", msg: "pause " + contexts.size + "개" });
+            applyGain();   // 이것이 실제로 소리를 끈다
             for (const c of contexts) { try { if (c.state === "running") c.suspend(); } catch (e) {} }
           };
           const resume = () => {
             if (!PAUSED) return; PAUSED = false; resumedGap = true;
+            post("bowl", { event: "audio", msg: "resume " + contexts.size + "개" });
+            applyGain();
             // 게임별 재개 처리 (MV·MZ: 멈춘 시간 따라잡기 막기, BowlScripts.nwShim)
             try { if (window.__bingsuResumeHook) window.__bingsuResumeHook(); } catch (e) {}
             for (const c of contexts) { try { if (c.state === "suspended") c.resume(); } catch (e) {} }
@@ -211,7 +235,7 @@ enum BowlScripts {
           const snapshot = () => {
             const out = {};
             if (!FREEZER) return out;
-            try { for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX)) out[k] = localStorage.getItem(k); } catch (e) {}
+            try { for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX)) out[k] = rawGet.call(localStorage, k); } catch (e) {}
             return out;
           };
           let lastJSON = "";
@@ -275,6 +299,28 @@ enum BowlScripts {
               return r;
             };
           } catch (e) {}
+          // 탭이 합성 마우스 이벤트가 되어 게임 조작으로 들어가는 것을 막는다 (7.4).
+          // iOS 는 단순 탭에 mousedown·mouseup·click 을 함께 내보내고, 마우스를 조작에 매어 둔 게임은
+          // 그것을 입력으로 읽는다 — 레조넌스는 왼클릭이 기술1 이라 전투 중 빈 곳을 탭하면 기술이 나갔다.
+          // 가상 패드가 보이는 동안, 게임 화면 위에서 난 것만 삼킨다. click 과 입력 칸·버튼은 그대로 둬
+          // 게임의 메뉴·가방 탭과 로그인은 계속 되고, 패드를 숨기면 다 통과시켜 터치로도 놀 수 있다.
+          let padOn = true, touchAt = -1e9;
+          window.__bingsuPadTouch = (on) => { padOn = !!on; };
+          if (DESKTOP) {
+            const TAP_UI = "button, a, input, select, textarea, label, summary, [data-input-ui], [contenteditable]";
+            window.addEventListener("pointerdown", (e) => {
+              if (e.pointerType === "touch" || e.pointerType === "pen") touchAt = e.timeStamp;
+            }, true);
+            const swallowMouse = (e) => {
+              // 진짜 마우스·트랙패드(pointerType 이 mouse)와 패드를 숨긴 상태는 그대로 통과
+              if (!padOn || e.timeStamp - touchAt > 800) return;
+              try { if (e.target && e.target.closest && e.target.closest(TAP_UI)) return; } catch (err) {}
+              e.stopImmediatePropagation();
+            };
+            for (const n of ["mousedown", "mouseup", "mousemove", "dblclick", "contextmenu"]) {
+              window.addEventListener(n, swallowMouse, true);
+            }
+          }
           // 가상 게임패드: navigator.getGamepads() 에 표준 배치 패드 하나를 끼워 넣는다.
           // 게임은 실제 Xbox 패드가 꽂힌 것처럼 읽고, 필드/배틀 매핑도 게임이 스스로 한다.
           // id 는 Chrome 이 Xbox 360 패드에 붙이는 문자열 그대로: 게임들이 이 문자열로 Xbox 배치·아이콘을 고른다
@@ -518,18 +564,34 @@ enum BowlScripts {
         const C = window[name]; if (!C || !C.prototype.decodeAudioData) continue;
         const orig = C.prototype.decodeAudioData;
         C.prototype.decodeAudioData = function (buf, ok, err) {
-          // 효과음(WAV, "RIFF")은 길이가 길어도 그대로 둔다: 포켓로그 배경음악은 mp3
-          if (!(buf instanceof ArrayBuffer) || buf.byteLength < MIN_BYTES || isWav(buf)) return orig.call(this, buf, ok, err);
+          if (!(buf instanceof ArrayBuffer)) return orig.call(this, buf, ok, err);
           const url = urlOf.get(buf);
+          // 같은 주소를 다시 풀지 않는다 — 크기·형식과 상관없이 적용한다.
+          // 레조넌스 실기기 측정(2026-12-01 iPhone 16, 29분): 같은 효과음을 여섯 번까지 다시 풀고
+          // 그 사본을 전부 들고 있었다 (Pkmn get.ogg 6개, earthpower.wav 4개).
+          // 전투 소리 411개 140MB 의 대부분이 중복이었다. 전에는 아래 512KB 문턱이 재사용까지 같이 건너뛰었다
           const prev = canReuse && url && decoded.get(url) && decoded.get(url).deref();
-          let p;
-          if (prev) { p = Promise.resolve(prev); }
-          else {
-            const copy = buf.slice(0);   // 낮은 표본율로 못 풀면 원래대로 다시 푼다 (디코딩이 buf 를 분리하므로 미리 복사)
-            // 원음(기기 표본율 이상)이면 낮추지 않고 그대로 푼다. 같은 곡 다시 쓰기는 똑같이 한다
-            p = this.sampleRate > RATE ? lowRate(buf).catch(() => orig.call(this, copy)) : orig.call(this, buf);
-            if (canReuse && url) p.then((ab) => { if (ab) decoded.set(url, new WeakRef(ab)); }, () => {});
+          if (prev) {
+            const hit = Promise.resolve(prev);
+            if (ok || err) hit.then(ok || (() => {}), err || (() => {}));
+            return hit;
           }
+          // 표본율 낮추기는 큰 파일만, 효과음(WAV, "RIFF")은 그대로 둔다 (포켓로그 배경음악은 mp3).
+          // 기기 표본율 이하면 낮출 것이 없다
+          const diet = buf.byteLength >= MIN_BYTES && !isWav(buf) && this.sampleRate > RATE;
+          let p;
+          if (diet) {
+            const copy = buf.slice(0);   // 낮은 표본율로 못 풀면 원래대로 다시 푼다 (디코딩이 buf 를 분리하므로 미리 복사)
+            p = lowRate(buf).catch(() => orig.call(this, copy));
+          } else {
+            p = orig.call(this, buf);
+          }
+          if (canReuse && url) p.then((ab) => {
+            if (!ab) return;
+            decoded.set(url, new WeakRef(ab));
+            // 죽은 참조가 무한히 쌓이지 않게 가끔 쓸어 낸다
+            if (decoded.size > 600) for (const [k, r] of decoded) if (!r.deref()) decoded.delete(k);
+          }, () => {});
           if (ok || err) p.then(ok || (() => {}), err || (() => {}));
           return p;
         };
@@ -844,6 +906,88 @@ enum BowlScripts {
     })();
     """
 
+    /// 3D 그리기 가속 (일시정지 설정, 기본 끔, 2026-12-05). 어떤 웹 게임에도 넣지만, 아래 세 단계가 그대로 나올 때만 손댄다.
+    /// 3D 필드 위에 캐릭터를 그리는 게임이 "지형 뒤에 가려지기"를 이렇게 하는 일이 있다 (레조넌스 4.1.0 captureCover):
+    ///   ① 다른 캔버스 X 에 화면 캔버스 S 의 한 부분을 복사 (`copy`)
+    ///   ② X 를 WebGL 캔버스 G 의 알파로 오림 (`destination-in`)
+    ///   ③ X 를 S 의 같은 자리에 다시 덮음
+    /// WebKit 은 그리는 도중의 S 를 읽으면(①) 그때까지의 그리기를 GPU 에서 끝내고 넘겨받아야 해서, 캐릭터 수만큼 한 프레임이 멈춘다
+    /// (iPhone 16, 칠보시티 바닷가: 가림 4~5번에 25~29fps → 이 방식으로 59~60fps). ① ② 를 미뤄 두었다가 ③ 에서 G 의 그 부분을 S 에 바로 그린다.
+    /// 결과는 같은 그림이다(S 의 그 자리는 G 를 옮겨 그린 것이므로). 순서가 어긋나면 미뤄 둔 것을 원래대로 그려 놓고 손을 뗀다.
+    static func drawFix(on: Bool) -> String {
+        """
+        (() => {
+          if (window.__bingsuDrawFixReady) return; window.__bingsuDrawFixReady = true;
+          window.__bingsuDrawFix = \(on ? "true" : "false");
+          let hits = 0; window.__bingsuDrawFixHits = () => { const h = hits; hits = 0; return h; };
+          const OC = window.OffscreenCanvas;
+          const gl = new WeakSet();
+          const markGL = (proto) => {
+            if (!proto || !proto.getContext) return; const gc = proto.getContext;
+            proto.getContext = function (t, ...a) { const c = gc.call(this, t, ...a); if (c && (t === "webgl" || t === "webgl2")) gl.add(this); return c; };
+          };
+          markGL(window.HTMLCanvasElement && HTMLCanvasElement.prototype); markGL(OC && OC.prototype);
+          const onScreen = (c) => c instanceof HTMLCanvasElement && c.isConnected;
+          // 미뤄 둔 ①·② (X 하나당 하나)
+          let pend = null;
+          const P = [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D].filter(Boolean).map((k) => k.prototype);
+          const raw = new Map(P.map((p) => [p, p.drawImage]));
+          const flush = () => {
+            const q = pend; pend = null; if (!q) return;
+            const c = q.ctx, op = c.globalCompositeOperation, sm = c.imageSmoothingEnabled;
+            try {
+              c.globalCompositeOperation = "copy"; q.di.call(c, ...q.a1);
+              if (q.a2) { c.globalCompositeOperation = "destination-in"; c.imageSmoothingEnabled = q.sm2; q.di.call(c, ...q.a2); }
+            } finally { c.globalCompositeOperation = op; c.imageSmoothingEnabled = sm; }
+          };
+          for (const p of P) {
+            const di = raw.get(p);
+            p.drawImage = function (src, ...a) {
+              if (window.__bingsuDrawFix === false) { if (pend) flush(); return di.call(this, src, ...a); }
+              const x = this.canvas;
+              // ① X ← S 한 부분, (0,0) 에 같은 크기로
+              if (a.length === 8 && onScreen(src) && x !== src && this.globalCompositeOperation === "copy"
+                  && a[4] === 0 && a[5] === 0 && a[2] === a[6] && a[3] === a[7]) {
+                if (pend) flush();
+                pend = { ctx: this, di, x, s: src, ax: a[0], ay: a[1], w: a[2], h: a[3], a1: [src, ...a] };
+                return;
+              }
+              if (pend) {
+                // ② X ← G (destination-in)
+                if (x === pend.x && !pend.a2 && gl.has(src) && a.length === 8 && this.globalCompositeOperation === "destination-in") {
+                  pend.a2 = [src, ...a]; pend.g = src; pend.sm2 = this.imageSmoothingEnabled; return;
+                }
+                // ③ S ← X, 같은 자리 같은 크기
+                if (pend.a2 && src === pend.x && x === pend.s && a.length === 8 && a[0] === 0 && a[1] === 0
+                    && a[2] === pend.w && a[3] === pend.h && a[4] === pend.ax && a[5] === pend.ay && a[6] === pend.w && a[7] === pend.h) {
+                  const q = pend; pend = null; const g = q.a2;
+                  const sm = this.imageSmoothingEnabled; this.imageSmoothingEnabled = q.sm2;
+                  try { hits++; return di.call(this, q.g, g[1], g[2], g[3], g[4], q.ax + g[5], q.ay + g[6], g[7], g[8]); }
+                  finally { this.imageSmoothingEnabled = sm; }
+                }
+                // 그 밖에 X 를 쓰거나 읽으면 미뤄 둔 것을 먼저 그린다
+                if (x === pend.x || src === pend.x) flush();
+              }
+              return di.call(this, src, ...a);
+            };
+            // X 에 다른 그리기·읽기가 끼면 미뤄 둔 것부터
+            for (const m of ["getImageData", "putImageData", "fillRect", "clearRect", "fill", "stroke", "fillText", "strokeText"]) {
+              const f = p[m]; if (typeof f !== "function") continue;
+              p[m] = function (...a) { if (pend && this.canvas === pend.x) flush(); return f.apply(this, a); };
+            }
+          }
+          // X 를 그림으로 꺼내 가는 경우
+          if (OC && OC.prototype.transferToImageBitmap) {
+            const t = OC.prototype.transferToImageBitmap;
+            OC.prototype.transferToImageBitmap = function () { if (pend && this === pend.x) flush(); return t.call(this); };
+          }
+          // 프레임이 끝날 때까지 ③ 이 안 오면 원래대로 그려 둔다
+          const tick = () => { if (pend) flush(); requestAnimationFrame(tick); };
+          requestAnimationFrame(tick);
+        })();
+        """
+    }
+
     #if DEBUG
     /// 디버그 빌드 전용 측정 (DiagLog 로 감). 멈춤마다 그 사이 받은 파일·메인 스레드 막힘·디코딩을, 15초마다 메모리 짐작 수치를 보낸다.
     /// 주소는 경로만(쿼리 없음) 보낸다: 로그인 토큰이 기록에 남지 않게
@@ -855,8 +999,99 @@ enum BowlScripts {
       const dirOf = (u) => { try { const parts = new URL(u, location.href).pathname.split("/").filter(Boolean); return parts.slice(0, Math.min(3, parts.length - 1)).join("/") || "root"; } catch (e) { return "?"; } };
       // 게임이 XHR 로 받은 그림을 blob: 주소로 바꿔 쓰므로, blob 주소 → 원래 주소를 기억해 둔다
       const blobFrom = new WeakMap(), blobSrc = new Map();
-      const cou = URL.createObjectURL;
-      URL.createObjectURL = function (o) { const u = cou.call(URL, o); const from = o && blobFrom.get(o); if (from) { blobSrc.set(u, from); if (blobSrc.size > 5000) blobSrc.clear(); } return u; };
+      // Canvas 2D 백킹과 디코딩된 그림. 팥빙수·녹차빙수 게임은 WebGL 을 안 쓰고 캔버스에 직접 그리는 것이 있어
+      // (레조넌스가 그렇다: tex=0) 위의 WebGL 계측에 아무것도 안 잡힌다. 그래서 따로 센다.
+      // 화면에 안 붙인 캔버스(스프라이트·글자 캐시)도 세야 하므로 DOM 을 훑지 않고 만들 때 등록한다.
+      let canvasRefs = []; const WR = window.WeakRef;
+      const seenCanvas = typeof WeakSet === "function" ? new WeakSet() : null;
+      const regCanvas = (c) => {
+        try {
+          if (!WR || !c) return;
+          if (seenCanvas) { if (seenCanvas.has(c)) return; seenCanvas.add(c); }
+          canvasRefs.push(new WR(c));
+        } catch (e) {}
+      };
+      const canvasStat = () => {
+        if (!WR) return [-1, 0];
+        // HTML 에 직접 적힌 캔버스(레조넌스의 <canvas id="screen">)는 createElement 를 안 지나므로 여기서 줍는다
+        try { const list = document.getElementsByTagName("canvas"); for (let i = 0; i < list.length; i++) regCanvas(list[i]); } catch (e) {}
+        let n = 0, b = 0; const alive = [];
+        for (const r of canvasRefs) {
+          const c = r.deref(); if (!c) continue;
+          alive.push(r); n++; b += (c.width || 0) * (c.height || 0) * 4;
+        }
+        canvasRefs = alive;
+        return [n, b];
+      };
+      // 디코딩된 그림: 다 읽힌 뒤 naturalWidth*naturalHeight*4 (디코딩 버퍼의 근삿값).
+      // 버려지면 FinalizationRegistry 가 빼므로 "아직 살아 있는 양" 이 나온다
+      let imgN = 0, imgBytes = 0; const imgSeen = new Map(); let imgId = 0;
+      const imgGone = typeof FinalizationRegistry === "function"
+        ? new FinalizationRegistry((id) => { const b = imgSeen.get(id); if (b !== undefined) { imgN--; imgBytes -= b; imgSeen.delete(id); } })
+        : null;
+      const noteImg = (el) => {
+        try {
+          if (!el || el.__diagImg) return;
+          const b = (el.naturalWidth || 0) * (el.naturalHeight || 0) * 4;
+          if (!b) return;
+          el.__diagImg = 1; imgN++; imgBytes += b;
+          if (imgGone) { const id = ++imgId; imgSeen.set(id, b); imgGone.register(el, id); }
+        } catch (e) {}
+      };
+      const watchImg = (el) => { try { if (el.complete) noteImg(el); else el.addEventListener("load", () => noteImg(el), { once: true }); } catch (e) {} };
+      // ImageBitmap: close() 하지 않으면 디코딩된 픽셀이 그대로 남는다. 닫으면 width/height 가 0 이 되므로 그대로 세면 된다.
+      // 레조넌스는 그림을 createImageBitmap 으로 만든다 — Image 계측에 안 잡히던 이유
+      let bmpRefs = [];
+      try {
+        const cib = window.createImageBitmap;
+        if (cib && WR) window.createImageBitmap = function () {
+          return cib.apply(window, arguments).then((b) => { try { bmpRefs.push(new WR(b)); } catch (e) {} return b; });
+        };
+      } catch (e) {}
+      const bmpStat = () => {
+        if (!WR) return [-1, 0];
+        let n = 0, b = 0; const alive = [];
+        for (const r of bmpRefs) {
+          const x = r.deref(); if (!x) continue;
+          alive.push(r);
+          const w = x.width || 0, h = x.height || 0;
+          if (w && h) { n++; b += w * h * 4; }
+        }
+        bmpRefs = alive;
+        return [n, b];
+      };
+      const createEl = document.createElement.bind(document);
+      document.createElement = function (tag) {
+        const el = createEl.apply(null, arguments);
+        try {
+          const t = String(tag).toLowerCase();
+          if (t === "canvas") regCanvas(el); else if (t === "img") watchImg(el);
+        } catch (e) {}
+        return el;
+      };
+      try {
+        const I = window.Image;
+        if (I) { window.Image = function (w, h) { const el = new I(w, h); watchImg(el); return el; }; window.Image.prototype = I.prototype; }
+      } catch (e) {}
+      try {
+        const OC = window.OffscreenCanvas;
+        if (OC) { window.OffscreenCanvas = function (w, h) { const o = new OC(w, h); regCanvas(o); return o; }; window.OffscreenCanvas.prototype = OC.prototype; }
+      } catch (e) {}
+
+      // 아직 안 버린 blob 주소와 그 크기. 팥빙수(Electron) 게임의 소리는 Ogg 폴리필이 OfflineAudioContext 로 풀어
+      // WAV Blob 주소로 바꿔 끼우기 때문에 AudioContext 계측(decodeAudioData)에 안 잡힌다. 안 푼 WAV 는 크므로 여기서 센다
+      const blobLive = new Map(); let blobBytes = 0;
+      const cou = URL.createObjectURL, rou = URL.revokeObjectURL;
+      URL.createObjectURL = function (o) {
+        const u = cou.call(URL, o); const from = o && blobFrom.get(o);
+        if (from) { blobSrc.set(u, from); if (blobSrc.size > 5000) blobSrc.clear(); }
+        try { const n = o && o.size; if (typeof n === "number" && !blobLive.has(u)) { blobLive.set(u, n); blobBytes += n; } } catch (e) {}
+        return u;
+      };
+      URL.revokeObjectURL = function (u) {
+        try { if (blobLive.has(u)) { blobBytes -= blobLive.get(u); blobLive.delete(u); } } catch (e) {}
+        return rou.call(URL, u);
+      };
       try { const ra = Response.prototype.arrayBuffer; Response.prototype.arrayBuffer = function () { const u = this.url; return ra.call(this).then((b) => { try { abFrom.set(b, path(u)); } catch (e) {} return b; }); }; } catch (e) {}
       try { const rb = Response.prototype.blob; Response.prototype.blob = function () { const u = this.url; return rb.call(this).then((b) => { try { blobFrom.set(b, u); } catch (e) {} return b; }); }; } catch (e) {}
       const kindOf = (s) => {
@@ -996,8 +1231,13 @@ enum BowlScripts {
       setInterval(() => {
         const now = performance.now(), fps = frames * 1000 / (now - lastStat); frames = 0; lastStat = now;
         let nodes = -1; try { nodes = document.getElementsByTagName("*").length; } catch (e) {}
+        const cvs = canvasStat(), cvN = cvs[0], cvB = cvs[1];
+        const bms = bmpStat(), bmN = bms[0], bmB = bms[1];
         post("stat fps=" + fps.toFixed(1) + " stalls=" + stalls + " tex=" + tex.size + "(" + (texBytes / 1048576).toFixed(0) + "MB +" + texMade + "/-" + texGone + ")"
              + " dec=" + decN + "(" + (decBytes / 1048576).toFixed(0) + "MB) audioLive=" + liveN + "(" + (liveBytes / 1048576).toFixed(0) + "MB)" + " files=" + resN + "(" + (resBytes / 1048576).toFixed(1) + "MB)"
+             + " blob=" + blobLive.size + "(" + (blobBytes / 1048576).toFixed(0) + "MB)"
+             + " cv2d=" + cvN + "(" + (cvB / 1048576).toFixed(0) + "MB) img=" + imgN + "(" + (imgBytes / 1048576).toFixed(0) + "MB)"
+             + " bmp=" + bmN + "(" + (bmB / 1048576).toFixed(0) + "MB)"
              + " dom=" + nodes + " canvas=" + document.getElementsByTagName("canvas").length + " audio=" + document.getElementsByTagName("audio").length
              + " pending=" + pending.size + " reqFail=" + reqFail + (navigator.onLine ? "" : " OFFLINE"));
         stalls = 0;
@@ -1018,7 +1258,169 @@ enum BowlScripts {
       post("diag ready dpr=" + devicePixelRatio + " " + innerWidth + "x" + innerHeight);
     })();
     """
+
+    /// 디버그 빌드 전용: 레조넌스 4.1.0 3D 필드 측정 (2026-12-05, 물가에서 10fps 대로 떨어진다는 제보).
+    /// 4.1.0 은 필드를 WebGL2 캔버스에 그린 뒤 메인 2D 캔버스로 옮기고, 캐릭터마다 가림 처리를 위해
+    /// 장면을 다시 그려(scissor) WebGL 캔버스를 또 2D 로 옮긴다. 그 횟수와 시간을 2초마다 `r3d` 줄로 남긴다.
+    /// `mode == "nocover"`: 가림 처리용 3D 다시 그리기·오려 내기를 건너뛴다. 캐릭터가 배경에 덮여 투명해진다 (비용 나누기용).
+    /// 우회(메인을 읽지 않고 3D 를 바로 덮기)는 정식 기능이 됐다: `drawFix` (일시정지 › 3D 그리기 가속)
+    static func resonance3D(mode: String) -> String {
+        """
+        (() => {
+          const NOCOVER = \(mode == "nocover" ? "true" : "false");
+          const post = (m) => { try { window.webkit.messageHandlers.diag.postMessage(String(m).slice(0, 600)); } catch (e) {} };
+          const glCanvas = new WeakSet(); let main = null;
+          const gc = HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext = function (t, ...a) {
+            const c = gc.call(this, t, ...a);
+            if (c && (t === "webgl2" || t === "webgl")) glCanvas.add(this);
+            return c;
+          };
+          const z = () => ({ glMain: 0, glMainMs: 0, glCov: 0, glCovMs: 0, glMax: 0, cv: 0, cvMs: 0, img: 0, imgMs: 0, draws: 0, near: 0, skipped: 0, raf: 0 });
+          let st = z();
+          // 게임은 조각·가림용 캔버스를 OffscreenCanvas 로 만든다: 그쪽 drawImage 도 감싼다
+          const isCanvas = (x) => x instanceof HTMLCanvasElement || (window.OffscreenCanvas && x instanceof OffscreenCanvas);
+          const wrapDI = (proto) => {
+            if (!proto) return; const di = proto.drawImage;
+            proto.drawImage = function (src, ...a) {
+              const gl = glCanvas.has(src);
+              // 메인 캔버스로 옮기는 것은 화면 전체 크기로 그리는 것 (a 가 4개: 0,0,W,H)
+              const toMain = gl && a.length === 4 && a[0] === 0 && a[1] === 0 && this.canvas.width === a[2];
+              if (toMain) main = this.canvas;
+              if (gl && !toMain && NOCOVER) { st.skipped++; return; }
+
+              const t0 = performance.now(); const r = di.call(this, src, ...a); const d = performance.now() - t0;
+              if (gl) { if (toMain) { st.glMain++; st.glMainMs += d; } else { st.glCov++; st.glCovMs += d; } if (d > st.glMax) st.glMax = d; }
+              else if (isCanvas(src)) { st.cv++; st.cvMs += d; }
+              else { st.img++; st.imgMs += d; }
+              return r;
+            };
+          };
+          wrapDI(window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype);
+          wrapDI(window.OffscreenCanvasRenderingContext2D && OffscreenCanvasRenderingContext2D.prototype);
+          if (window.WebGL2RenderingContext) {
+            const P = WebGL2RenderingContext.prototype; let sc = false;
+            const en = P.enable, dis = P.disable, de = P.drawElements, cl = P.clear;
+            P.enable = function (c) { if (c === this.SCISSOR_TEST) { sc = true; st.near++; } return en.call(this, c); };
+            P.disable = function (c) { if (c === this.SCISSOR_TEST) sc = false; return dis.call(this, c); };
+            P.drawElements = function (...a) { if (sc && NOCOVER) return; st.draws++; return de.apply(this, a); };
+            P.clear = function (m) { if (sc && NOCOVER) return; return cl.call(this, m); };
+          }
+          // 게임의 rAF 콜백 안에서 쓴 JS 시간 (프레임당)
+          const raf0 = window.requestAnimationFrame.bind(window);
+          window.requestAnimationFrame = (cb) => raf0((t) => { const t0 = performance.now(); try { cb(t); } finally { st.raf += performance.now() - t0; } });
+          const gaps = []; let last = 0;
+          const tick = (t) => { if (last) gaps.push(t - last); last = t; raf0(tick); };
+          raf0(tick);
+          setInterval(() => {
+            const n = gaps.length; if (!n || document.hidden) { gaps.length = 0; st = z(); return; }
+            const sum = gaps.reduce((x, y) => x + y, 0), s = gaps.slice().sort((x, y) => x - y);
+            const f = (v) => (v / n).toFixed(1);
+            post("r3d fps=" + (1000 * n / sum).toFixed(1) + " p95=" + s[Math.floor(n * .95)].toFixed(0) + "ms"
+                 + " glMain/f=" + f(st.glMain) + " " + f(st.glMainMs) + "ms glCover/f=" + f(st.glCov) + " " + f(st.glCovMs) + "ms max=" + st.glMax.toFixed(1)
+                 + " 2dCopy/f=" + f(st.cv) + " " + f(st.cvMs) + "ms img/f=" + f(st.img) + " " + f(st.imgMs) + "ms raf=" + f(st.raf) + "ms near/f=" + f(st.near) + " draws/f=" + f(st.draws)
+                 + (NOCOVER ? " NOCOVER skip/f=" + f(st.skipped) : "") + " fix=" + f(window.__bingsuDrawFixHits ? window.__bingsuDrawFixHits() : 0)
+                 + (main ? " main=" + main.width + "x" + main.height : "") + " dpr=" + devicePixelRatio);
+            gaps.length = 0; st = z();
+          }, 2000);
+          post("r3d ready nocover=" + NOCOVER + " drawFix=" + (window.__bingsuDrawFix !== false));
+        })();
+        """
+    }
+
+    /// 디버그 빌드 전용: 레조넌스 세이브를 "읽을 때만" 다른 자리로 옮겨 보여 준다 (`BINGSU_RESONANCE_WARP="맵,x,y"`).
+    /// 이 판에서 게임이 rcb.* 에 쓰는 것은 모두 버려 실제 세이브·save.json·iCloud 는 그대로 남는다.
+    /// 냉동실 스냅샷은 원래 getItem 을 따로 쥐고 있어 바뀐 세이브를 보지 못한다 (atDocumentStart 의 rawGet)
+    static func resonanceWarp(map: Int, x: Int, y: Int, surf: Bool = false) -> String {
+        """
+        (() => {
+          const W = { map: \(map), x: \(x), y: \(y), surf: \(surf ? "true" : "false") };
+          const post = (m) => { try { window.webkit.messageHandlers.diag.postMessage(String(m).slice(0, 600)); } catch (e) {} };
+          const S = Storage.prototype, g = S.getItem, set = S.setItem, rm = S.removeItem;
+          const own = (s, k) => s === window.localStorage && String(k).startsWith("rcb.");
+          S.getItem = function (k) {
+            const v = g.call(this, k);
+            if (v && this === window.localStorage && k === "rcb.story.v1") {
+              try {
+                const d = JSON.parse(v); let n = 0;
+                const fix = (e) => { if (e && e.pos) { e.pos = { ...e.pos, map: W.map, x: W.x, y: W.y, dir: 2 }; delete e.pos.bridge; delete e.pos.elevation; if (W.surf) e.pos.surfing = true; else delete e.pos.surfing; n++; } };
+                fix(d.auto); (d.slots || []).forEach(fix);
+                post("warp story " + n + "곳 → " + W.map + "," + W.x + "," + W.y);
+                return JSON.stringify(d);
+              } catch (e) { post("warp 실패 " + e); }
+            }
+            return v;
+          };
+          let blocked = 0;
+          S.setItem = function (k, v) { if (own(this, k)) { if (blocked++ % 20 === 0) post("warp 저장 막음 " + k); return; } return set.call(this, k, v); };
+          S.removeItem = function (k) { if (own(this, k)) return; return rm.call(this, k); };
+          post("warp ready");
+        })();
+        """
+    }
     #endif
+
+    /// WebKit 그림 겹침 보정 (2026-11-28, 레조넌스 빔 두 갈래).
+    /// 게임이 작은 캔버스 하나에 putImageData 로 그림을 채우고 drawImage 로 붙이는 일을 한 프레임에 여러 번 하면,
+    /// Chromium 은 drawImage 하는 순간의 그림을 붙이지만 WebKit 은 프레임 끝에 원본을 읽어 앞서 붙인 자리에도 마지막 그림이 찍힌다.
+    /// 캔버스 전체 크기 ImageData 를 (0,0) 에 넣은 캔버스만 기억해 두었다가, 그 캔버스를 drawImage 할 때 이 프레임 전용
+    /// 임시 캔버스에 같은 그림을 다시 넣어 그것을 붙인다. 다른 방법으로 그린 캔버스·이미지는 그대로 둔다.
+    static let canvasSnapshot = """
+    (() => {
+      if (window.__bingsuCanvasSnapshot) return; window.__bingsuCanvasSnapshot = true;
+      const protos = [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D].filter(Boolean).map((C) => C.prototype);
+      if (!protos.length) return;
+      const lastPut = new WeakMap();   // 캔버스 → [ImageData 사본, dx, dy, (dirty 4개)]
+      const MAX_POOL = 48;
+      const pool = []; let used = 0, scheduled = false;
+      const reset = () => { used = 0; scheduled = false; };
+      const make = (w, h) => {
+        const c = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), { width: w, height: h });
+        return { c, g: c.getContext("2d") };
+      };
+      const take = (w, h) => {
+        if (!scheduled) { scheduled = true; requestAnimationFrame(reset); }   // 일시정지 중엔 미뤄지지만 풀은 MAX_POOL 에서 돌아 쓴다
+        const i = used++ % MAX_POOL;
+        let p = pool[i]; if (!p || !p.g) p = pool[i] = make(w, h);
+        if (p.c.width !== w || p.c.height !== h) { p.c.width = w; p.c.height = h; } else p.g.clearRect(0, 0, w, h);
+        return p;
+      };
+      for (const P of protos) {
+        const put = P.putImageData, draw = P.drawImage;
+        P.putImageData = function (img, dx, dy) {
+          const r = put.apply(this, arguments);
+          try {
+            const cv = this.canvas;
+            if (cv && img && dx === 0 && dy === 0 && img.width === cv.width && img.height === cv.height) {
+              const prev = lastPut.get(cv);
+              const copy = prev && prev[0].width === img.width && prev[0].height === img.height ? prev[0] : new ImageData(img.width, img.height);
+              copy.data.set(img.data);
+              const a = Array.prototype.slice.call(arguments); a[0] = copy;
+              lastPut.set(cv, a);
+            } else if (cv) lastPut.delete(cv);
+          } catch (e) {}
+          return r;
+        };
+        for (const k of ["fillRect", "clearRect", "fill", "stroke", "fillText", "strokeText"]) {
+          const f = P[k]; if (typeof f !== "function") continue;
+          P[k] = function () { try { this.canvas && lastPut.delete(this.canvas); } catch (e) {} return f.apply(this, arguments); };
+        }
+        P.drawImage = function (src) {
+          try {
+            this.canvas && lastPut.delete(this.canvas);
+            const a = src && lastPut.get(src);
+            if (a && arguments.length >= 3) {
+              const p = take(a[0].width, a[0].height);
+              put.apply(p.g, a);
+              const args = Array.prototype.slice.call(arguments); args[0] = p.c;
+              return draw.apply(this, args);
+            }
+          } catch (e) {}
+          return draw.apply(this, arguments);
+        };
+      }
+    })();
+    """
 
     /// 전체화면·터치 보정 CSS (웹 게임용)
     static let fullscreenCSS = """
@@ -1120,6 +1522,193 @@ enum BowlScripts {
       }
     })();
     """#
+
+    /// 얼음 단지(`Freezer/IceJar.swift`): save.json 이 담지 않는 **웹 저장소**를 담고 되돌린다.
+    /// 담는 것: PREFIX 밖의 localStorage 키 + IndexedDB(스키마와 레코드). 기기 안에서 도는 게임에만 넣는다.
+    ///
+    /// - 되돌리기는 **비어 있을 때만** 한다: localStorage 는 그 키가 없을 때, IndexedDB 는 그 store 가 비었을 때.
+    ///   게임이 이미 쓰고 있는 저장을 덮지 않게 (파일이 더 새것이어도 마찬가지 — 덮어쓰기는 백업 되돌리기로만).
+    /// - 담기는 화면을 떠날 때와 60초마다. JSON 으로 만들 수 없는 값(Blob·File 등)은 버린다.
+    /// - `restore` 는 `IceJar.load` 가 준 JSON 글자 (`{at, local, idb}`) 또는 nil
+    static func webStore(restore: String?, keyPrefix: String) -> String {
+        """
+        (() => {
+          const PREFIX = \(jsString(keyPrefix));
+          const MARK = \(jsString(Freezer.markerKey));
+          const WEBMARK = \(jsString(IceJar.markerKey));
+          const WEB = \(restore ?? "null");
+          const CAP = 12 * 1024 * 1024;   // 이보다 크면 보내지 않는다 (앱 쪽 상한은 16MB)
+          const post = (name, body) => { try { window.webkit.messageHandlers[name].postMessage(body); } catch (e) {} };
+          const mine = (k) => k.startsWith(PREFIX) || k === MARK || k === WEBMARK;
+
+          // ── JSON 으로 담고 되살리기 (Date·이진 데이터만 따로 표시, 나머지는 그대로)
+          const b64 = (buf) => { let s = ""; const a = new Uint8Array(buf); for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s); };
+          const unb64 = (s) => { const t = atob(s); const a = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) a[i] = t.charCodeAt(i); return a; };
+          const pack = (v, depth) => {
+            if (depth > 8) return undefined;
+            if (v === null || typeof v === "string" || typeof v === "boolean") return v;
+            if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+            if (v instanceof Date) return { __bingsu: "date", v: v.getTime() };
+            if (v instanceof ArrayBuffer) return { __bingsu: "buf", v: b64(v) };
+            if (ArrayBuffer.isView(v) && !(v instanceof DataView)) return { __bingsu: "bytes", t: v.constructor.name, v: b64(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)) };
+            if (Array.isArray(v)) { const out = []; for (const x of v) { const p = pack(x, depth + 1); if (p === undefined) return undefined; out.push(p); } return out; }
+            if (typeof v === "object") {
+              if (v.constructor && v.constructor !== Object) return undefined;   // Blob·File·Map·Set 등은 담지 않는다
+              const out = {};
+              for (const k of Object.keys(v)) { const p = pack(v[k], depth + 1); if (p === undefined) return undefined; out[k] = p; }
+              return out;
+            }
+            return undefined;
+          };
+          const unpack = (v) => {
+            if (v === null || typeof v !== "object") return v;
+            if (Array.isArray(v)) return v.map(unpack);
+            if (v.__bingsu === "date") return new Date(v.v);
+            if (v.__bingsu === "buf") return unb64(v.v).buffer;
+            if (v.__bingsu === "bytes") { const a = unb64(v.v); const C = self[v.t]; return C ? new C(a.buffer) : a; }
+            const out = {};
+            for (const k of Object.keys(v)) out[k] = unpack(v[k]);
+            return out;
+          };
+
+          // ── 되돌리기: 비어 있는 자리에만
+          const restoreLocal = (data) => {
+            let put = 0;
+            try {
+              for (const [k, v] of Object.entries(data || {})) {
+                if (mine(k) || localStorage.getItem(k) !== null) continue;
+                localStorage.setItem(k, v); put++;
+              }
+            } catch (e) {}
+            return put;
+          };
+          const restoreDB = (d) => new Promise((done) => {
+            let req;
+            try { req = indexedDB.open(d.name, d.version || 1); } catch (e) { return done(); }
+            req.onupgradeneeded = () => {
+              const db = req.result;
+              for (const s of d.stores || []) {
+                if (db.objectStoreNames.contains(s.name)) continue;
+                try {
+                  const os = db.createObjectStore(s.name, { keyPath: s.keyPath ?? null, autoIncrement: !!s.autoIncrement });
+                  for (const ix of s.indexes || []) { try { os.createIndex(ix.name, ix.keyPath, { unique: !!ix.unique, multiEntry: !!ix.multiEntry }); } catch (e) {} }
+                } catch (e) {}
+              }
+            };
+            req.onerror = () => done();
+            req.onblocked = () => done();
+            req.onsuccess = () => {
+              const db = req.result;
+              const names = (d.stores || []).map(s => s.name).filter(n => db.objectStoreNames.contains(n));
+              if (!names.length) { db.close(); return done(); }
+              let tx;
+              try { tx = db.transaction(names, "readwrite"); } catch (e) { db.close(); return done(); }
+              tx.oncomplete = () => { db.close(); done(); };
+              tx.onerror = () => { db.close(); done(); };
+              tx.onabort = () => { db.close(); done(); };
+              for (const s of d.stores || []) {
+                if (!db.objectStoreNames.contains(s.name)) continue;
+                const os = tx.objectStore(s.name);
+                const n = os.count();
+                n.onsuccess = () => {
+                  if (n.result) return;   // 이미 들어 있으면 건드리지 않는다
+                  for (const r of s.rows || []) {
+                    try { os.keyPath ? os.put(unpack(r.v)) : os.put(unpack(r.v), unpack(r.k)); } catch (e) {}
+                  }
+                };
+              }
+            };
+          });
+
+          // ── 담기
+          const snapLocal = () => {
+            const out = {};
+            try { for (const k of Object.keys(localStorage)) if (!mine(k)) out[k] = localStorage.getItem(k); } catch (e) {}
+            return out;
+          };
+          const snapDB = (info) => new Promise((done) => {
+            let req;
+            try { req = indexedDB.open(info.name); } catch (e) { return done(null); }
+            req.onerror = () => done(null);
+            req.onblocked = () => done(null);
+            req.onsuccess = () => {
+              const db = req.result;
+              const names = Array.from(db.objectStoreNames);
+              if (!names.length) { db.close(); return done(null); }
+              let tx;
+              try { tx = db.transaction(names, "readonly"); } catch (e) { db.close(); return done(null); }
+              const stores = [];
+              tx.oncomplete = () => { db.close(); done({ name: db.name, version: db.version, stores }); };
+              tx.onerror = () => { db.close(); done(null); };
+              tx.onabort = () => { db.close(); done(null); };
+              for (const n of names) {
+                const os = tx.objectStore(n);
+                const meta = { name: n, keyPath: os.keyPath, autoIncrement: !!os.autoIncrement, indexes: [], rows: [] };
+                for (const i of Array.from(os.indexNames)) {
+                  try { const x = os.index(i); meta.indexes.push({ name: i, keyPath: x.keyPath, unique: !!x.unique, multiEntry: !!x.multiEntry }); } catch (e) {}
+                }
+                stores.push(meta);
+                const gv = os.getAll(), gk = os.getAllKeys();
+                let vals = null, keys = null;
+                const join = () => {
+                  if (!vals || !keys) return;
+                  for (let i = 0; i < vals.length; i++) {
+                    const v = pack(vals[i], 0);
+                    if (v === undefined) continue;             // 담을 수 없는 값은 건너뛴다
+                    if (os.keyPath) { meta.rows.push({ v }); continue; }
+                    const k = pack(keys[i], 0);
+                    if (k === undefined) continue;
+                    meta.rows.push({ k, v });
+                  }
+                };
+                gv.onsuccess = () => { vals = gv.result || []; join(); };
+                gk.onsuccess = () => { keys = gk.result || []; join(); };
+              }
+            };
+          });
+          const snapAll = async () => {
+            let list = [];
+            try { if (indexedDB.databases) list = (await indexedDB.databases()) || []; } catch (e) {}
+            const out = [];
+            for (const info of list) {
+              if (!info || !info.name) continue;
+              const d = await snapDB(info);
+              if (d && d.stores.length) out.push(d);
+            }
+            return out;
+          };
+
+          let busy = false, lastJSON = "";
+          const flush = async () => {
+            if (busy) return;
+            busy = true;
+            try {
+              const local = snapLocal();
+              const idb = await snapAll();
+              if (!Object.keys(local).length && !idb.length) return;
+              const body = { at: Date.now(), local, idb };
+              const j = JSON.stringify({ local, idb });
+              if (j === lastJSON) return;
+              if (j.length > CAP) { console.warn("[bingsu] 웹 저장소가 너무 커서 백업하지 않았어요"); return; }
+              lastJSON = j;
+              post("webstore", body);
+            } catch (e) {} finally { busy = false; }
+          };
+
+          (async () => {
+            if (WEB && localStorage.getItem(WEBMARK) !== String(WEB.at)) {
+              const put = restoreLocal(WEB.local);
+              for (const d of WEB.idb || []) { try { await restoreDB(d); } catch (e) {} }
+              try { localStorage.setItem(WEBMARK, String(WEB.at)); } catch (e) {}
+              if (put) console.log("[bingsu] 웹 저장소 되돌림");
+            }
+            setInterval(flush, 60000);
+            document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
+            window.addEventListener("pagehide", flush);
+          })();
+        })();
+        """
+    }
 
     private static func jsString(_ s: String) -> String {
         let data = try! JSONSerialization.data(withJSONObject: [s])

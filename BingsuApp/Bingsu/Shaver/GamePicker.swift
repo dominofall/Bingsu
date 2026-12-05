@@ -4,10 +4,18 @@ import UniformTypeIdentifiers
 /// zip 고르기. iPad 실기기에서 SwiftUI `fileImporter` 와 시트에 끼운 UIKit 선택기가 모두
 /// "최근 항목" 껍데기만 뜨고 멈추는 보고가 있어(2026-10-29, TestFlight 3·4), 다른 앱들과 같은 방식으로
 /// UIDocumentPickerViewController 를 창에서 직접 present 한다. 고른 zip 은 앱 임시 폴더의 복사본이라 Delivery 가 옮겨 쓰고 지운다.
+extension UTType {
+    /// 한글 패치가 자동 압축 `.exe` 로 오는 경우가 있어 고를 수 있게 둔다.
+    /// 실행하지 않고 뒤에 붙은 zip 만 떼어 낸다 (`SelfExtracting`). 임시 기능(2026-11-29)
+    static let windowsExecutable: UTType? = UTType("com.microsoft.windows-executable") ?? UTType(filenameExtension: "exe")
+}
+
 struct GamePicker: UIViewControllerRepresentable {
     @Binding var isPresented: Bool
+    /// 게임·패치 기본 형식: zip 과 자동 압축 `.exe`
+    static let defaultTypes: [UTType] = [.zip] + [UTType.windowsExecutable].compactMap { $0 }
     /// 고를 수 있는 형식 (게임은 zip, 스킨 목록은 .bingsuskin·zip)
-    var types: [UTType] = [.zip]
+    var types: [UTType] = GamePicker.defaultTypes
     var onPick: (URL?) -> Void
 
     func makeUIViewController(context: Context) -> Host { let h = Host(); h.types = types; return h }
@@ -21,7 +29,7 @@ struct GamePicker: UIViewControllerRepresentable {
     /// 보이지 않는 호스트 뷰 컨트롤러. 여기서 선택기를 present 한다.
     final class Host: UIViewController, UIDocumentPickerDelegate {
         var onPick: ((URL?) -> Void)?
-        var types: [UTType] = [.zip]
+        var types: [UTType] = GamePicker.defaultTypes
         private weak var picker: UIDocumentPickerViewController?
 
         private var waits = 0

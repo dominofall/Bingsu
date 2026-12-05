@@ -10,6 +10,7 @@ struct BingsuApp: App {
     init() {
         // 게임 소리는 기본으로 무음 스위치와 상관없이 나게 한다. 컨트롤러 햅틱 엔진이 오디오 세션을 건드려도
         // 분류가 바뀌지 않도록 앱에서 고정한다 (2026-10-29: 진동 추가 뒤 소리가 안 나던 문제)
+        Plus.applyDebugOverride()        // 디버그: BINGSU_PLUS=0/1 로 유료 잠금을 켜고 끈다 (Kitchen/Plus.swift)
         Self.configureAudioSession()
         TeaSpoonLink.shared.activate()   // 애플워치 컨트롤러 (Spoon/TeaSpoon.swift)
         TableSpoonLink.shared.start()    // iPad: iPhone 컨트롤러 받기 (Spoon/TableSpoon.swift)
@@ -87,7 +88,8 @@ struct BingsuApp: App {
                     #if DEBUG
                     // 디버그 자가 테스트: 가상 패드 배치 왕복·예전 설정 호환 (게임 쪽 자가 테스트는 GlassBowl)
                     if DevEnv["BINGSU_KEYMAPTEST"] == "1" { KeyMapSelfTest.run() }
-                    if DevEnv["BINGSU_SELFTEST"] == "1" { SpoonSelfTest.run(); KeyMapSelfTest.run(); IglooSelfTest.run(); GreenTeaSelfTest.run(); RedBeanSelfTest.run(); StrawSelfTest.run(); ToppingSelfTest.run(); SyrupSelfTest.run(); PostureSelfTest.run() }
+                    if DevEnv["BINGSU_SELFTEST"] == "1" { SpoonSelfTest.run(); KeyMapSelfTest.run(); IglooSelfTest.run(); GreenTeaSelfTest.run(); RedBeanSelfTest.run(); StrawSelfTest.run(); ToppingSelfTest.run(); SyrupSelfTest.run(); PostureSelfTest.run(); JamSelfTest.run()
+                        Task { await JamSelfTest.runLive() } }
                     // 디버그: BINGSU_DRIVE_CONNECT=1 이면 켤 때 "Google Drive 연결" 을 누른 것처럼 (흉내 서버 동의 화면 → 토큰, 결과는 로그)
                     if DevEnv["BINGSU_DRIVE_CONNECT"] == "1" {
                         try? await Task.sleep(for: .seconds(2))

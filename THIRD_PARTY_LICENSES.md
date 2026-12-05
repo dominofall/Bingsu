@@ -8,7 +8,7 @@
 | [SwiftGlass](https://github.com/1998code/SwiftGlass) | 26.0.1 | MIT | 일시정지 화면과 게임 칩의 유리 효과 |
 | [@wasm-audio-decoders/ogg-vorbis](https://github.com/eshaz/wasm-audio-decoders) | 0.1.20 | MIT | iOS WebKit 이 못 푸는 Ogg Vorbis 효과음·BGM 디코딩 (`BingsuApp/Bingsu/Resources/ogg-vorbis-decoder.min.js`) |
 | libvorbis · libogg (위 디코더에 WebAssembly 로 포함) | — | BSD-3-Clause (Xiph.Org) | Vorbis 디코딩 |
-| [Phaser](https://github.com/phaserjs/phaser) | 3.80.1 | MIT | 기본 게임 "Bingsu"의 픽셀 장면·입자 효과 (`SampleGame/dist/phaser.min.js`) |
+| [Phaser](https://github.com/phaserjs/phaser) | 3.80.1 | MIT | 가져오기 진행 그림의 픽셀 장면 (`IceBowl/index.html` 이 `SampleGame/dist/phaser.min.js` 를 같이 씁니다) |
 | [ZzFX](https://github.com/KilledByAPixel/ZzFX) (Micro) | 1.4.0 | MIT | 기본 게임 "Bingsu"의 효과음 합성 (`SampleGame/dist/zzfx.js`) |
 | [mkxp-z-apple-mobile](https://github.com/mateo-m/mkxp-z-apple-mobile) (mkxp-z 의 iOS 포크) | v9 (68efcd3, 고치지 않음) | GPL-3.0 + 추가 조건 (mkxp-z 부분은 GPL-2.0-or-later) | RPG Maker XP 게임 실행 엔진 `BrassBowl.framework` — 딸린 라이브러리는 아래 "RPG Maker XP 엔진" 절 |
 

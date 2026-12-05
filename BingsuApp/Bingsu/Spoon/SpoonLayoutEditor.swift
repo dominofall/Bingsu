@@ -11,8 +11,10 @@ struct SpoonLayoutEditor: View {
     /// 편집을 시작할 때의 패드 설정 (종류·크기·스킨·불투명도·저장된 배치)
     let prefs: PadPrefs
     var backdrop = Backdrop.ice
+    /// 전역(게임을 가리지 않는) 배치를 가리키는 이름. 공유 파일 이름에도 쓴다
+    static let allGamesTitle = "모든 게임"
     /// 어디에 저장하는지 ("모든 게임" 또는 게임 이름)
-    var target = "모든 게임"
+    var target = SpoonLayoutEditor.allGamesTitle
     /// 키에 배치를 저장 (nil = 그 키를 지워 기본 배치로)
     let save: (String, PadArrangement?) -> Void
     let onClose: () -> Void
@@ -45,6 +47,7 @@ struct SpoonLayoutEditor: View {
     @State private var confirmCancel = false
     @State private var sharing: ShareItem?
     @State private var exportError: String?
+    @State private var codeNotice: String?
 
     private let haptic = UIImpactFeedbackGenerator(style: .light)
     private static let maxUndo = 50
@@ -122,6 +125,9 @@ struct SpoonLayoutEditor: View {
             Button("확인", role: .cancel) {}
         } message: { Text(exportError ?? "") }
         .sheet(item: $sharing) { ShareSheet(items: [$0.url]) }
+        .alert("배치 코드", isPresented: Binding(get: { codeNotice != nil }, set: { if !$0 { codeNotice = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: { Text(codeNotice ?? "") }
     }
 
     // MARK: 배경
@@ -212,7 +218,8 @@ struct SpoonLayoutEditor: View {
                 Menu {
                     Button { mutate { $0 = $0.flippedForOtherHand() } } label: { Label("좌우 뒤집기", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") }
                     Button(role: .destructive) { confirmReset = true } label: { Label("기본 배치로", systemImage: "arrow.counterclockwise") }
-                    Button { exportLayouts() } label: { Label("배치 내보내기", systemImage: "square.and.arrow.up") }
+                    Button { exportLayouts() } label: { Label("스킨·배치 공유", systemImage: "square.and.arrow.up") }
+                    Button { codeNotice = PadCode.copy(mergedShareable, skin: prefs.effectiveSkin) } label: { Label("배치 코드 복사", systemImage: "doc.on.doc") }
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.title3).frame(width: 36, height: 36)
                 }
@@ -461,11 +468,18 @@ struct SpoonLayoutEditor: View {
         return (size, size.width >= size.height ? SpoonLayout.cameraBandSafe(raw) : raw)
     }
 
+    /// 저장 전 지금 편집 중인 것까지 합친 공유용 배치
+    private var mergedShareable: [String: PadArrangement] {
+        var merged = prefs
+        var all = saved
+        if let key { all[key] = mirrors(key) ? working.mirrored() : working }
+        merged.layouts = all
+        return PadArrangement.shareableLayouts(from: merged, idiom: idiom)
+    }
+
     private func exportLayouts() {
-        let prefix = idiom == .pad ? "pad." : "phone."
-        var l = saved.filter { $0.key.hasPrefix(prefix) }
-        if let key { l[key] = mirrors(key) ? working.mirrored() : working }
-        do { sharing = ShareItem(url: try SkinShelf.exportZip(id: prefs.effectiveSkin, layouts: l)) }
+        let l = mergedShareable
+        do { sharing = ShareItem(url: try SkinShelf.exportZip(id: prefs.effectiveSkin, layouts: l.isEmpty ? nil : l, nameSuffix: target)) }
         catch { exportError = (error as? SkinShelf.Rejection)?.reason ?? error.localizedDescription }
     }
 

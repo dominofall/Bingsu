@@ -16,7 +16,7 @@ SwiftUI iOS/iPadOS 26+ 런처. 프로젝트 파일은 `project.yml`에서 xcodeg
 | `BrassBowl/` (앱 소스 밖) | 엔진 프레임워크 빌드·넣기 스크립트와 설명(`BrassBowl/README.md`) |
 | `Bingsu/Thermometer` | 온도계 — FPS·열·메모리, 성능 기록(`PerfLog`/`PerfRecorder`) |
 | `Bingsu/Kitchen` | 부엌 — 설정, 이 게임 설정(`DishPrefs`), 웹 게임 추가·내려받기 화면, 저장 데이터 충돌 선택 |
-| `Bingsu/Resources` | Info.plist, 에셋, Ogg Vorbis WASM 디코더(MIT), 기본 게임 `SampleGame/`("Bingsu", Phaser·ZzFX MIT 동봉) |
+| `Bingsu/Resources` | Info.plist, 에셋, Ogg Vorbis WASM 디코더(MIT), 기본 게임 `SampleGame/`("Bingsu", 캔버스에 직접 그리는 게임 + ZzFX MIT 동봉, Phaser 는 `IceBowl/` 이 쓴다) |
 
 ## 데이터 위치 (기기 안)
 

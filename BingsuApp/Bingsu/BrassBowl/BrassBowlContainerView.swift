@@ -21,6 +21,8 @@ struct BrassBowlContainerView: View {
     @State private var toast: String?
     @State private var toastTone: ToastTone = .info
     @State private var startError: String?
+    /// 게임에 없는 소리 파일을 알린 횟수 (한 판에 세 번까지, 빌드 62)
+    @State private var audioMissShown = 0
     @State private var showMenu = false
     @State private var pauseFocus: PauseItem?
     /// 저장 (빌드 49·50): 이번 실행에서 지원 안 한다고 답했는지, 저장·불러오기 중인지
@@ -74,10 +76,13 @@ struct BrassBowlContainerView: View {
     @AppStorage("spoon.leftHanded") private var gLeftHanded = false
     @AppStorage(PadPrefs.skinKey) private var gSkin: String?
     @AppStorage(PadPrefs.layoutsKey) private var gLayouts: Data?
+    @AppStorage(PadPrefs.padKey) private var gPad: String?
+    @ObservedObject private var padLibrary = PadLibrary.shared
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var posture = PostureWatch.shared
 
-    private var padPrefs: PadPrefs { prefsStore.effectivePad(for: dish.id) }
+    /// 게임에 맞는 배치 규칙까지 거친 값 (`CutlerySet.suggestedKind(for:)`). RPG Maker 계열은 ABXY·L·R 를 쓰므로 기본 배치가 된다
+    private var padPrefs: PadPrefs { prefsStore.effectivePad(for: dish) }
     /// 워치 앱이 전면이고(닿음) 설정이 켜져 있으면 워치를 컨트롤러로 본다 → 가상 패드를 숨긴다 (실기기 피드백 2026-11-09)
     /// 워치로 조작 중이면 연결로 본다: 처음 닿거나 입력이 온 뒤, 워치가 잠들어도 2분은 유지 (화면이 흔들리지 않게). isWatchAppInstalled 는 안 본다
     private var watchConnected: Bool { watchEnabled && watch.engaged }
@@ -388,6 +393,7 @@ struct BrassBowlContainerView: View {
         fpsTimer?.invalidate()
         fpsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
             Task { @MainActor in
+                pollAudioMiss()
                 let fps = BrassBowlEngine.shared.averageFPS
                 guard fps > 0 else { return }
                 thermometer.ingest(fps: fps, p95: 1000 / max(fps, 1), stutters: 0)
@@ -470,7 +476,8 @@ struct BrassBowlContainerView: View {
 
     // MARK: 빠른 저장/불러오기 (빌드 49)
 
-    private var scoopShown: Bool { Scoop.supports(dish) && !scoopUnsupported }
+    /// 빠른 저장·자동 저장은 게임 안 Ruby 훅이 받아 주므로, 순정 모드(보조 훅 끄기)에서는 내놓지 않는다 (빌드 56)
+    private var scoopShown: Bool { Scoop.supports(dish) && !scoopUnsupported && engine.helperHooksOn }
 
     /// 일시정지 화면을 닫고 게임을 다시 돌린 뒤, 맵 화면이 받아 갈 때 게임의 저장 코드로 저장하거나 불러온다.
     /// 저장하면 칸 사진으로 일시정지 때 엔진이 찍어 둔 화면(메뉴가 안 찍힌 게임 화면)을 남긴다
@@ -661,6 +668,24 @@ struct BrassBowlContainerView: View {
         }
     }
 
+    /// 게임에 없어서 넘긴 소리 파일을 알린다 (빌드 62). 오류 창을 띄우지 않고 넘기므로,
+    /// 소리가 안 나는 이유를 그 자리에서 알려 주고 진단 정보에도 남긴다. 한 판에 세 번까지
+    private func pollAudioMiss() {
+        // 아직 켜는 중이면 파일을 그대로 둔다. 게임 스크립트는 첫 화면보다 먼저 돌아서, 켜는 동안 난 것도 놓치지 않게
+        guard isPlaying else { return }
+        let misses = BrassBowlEngine.takeAudioMiss()
+        guard !misses.isEmpty else { return }
+        for m in misses {
+            NSLog("[BrassBowl] 없는 소리 파일 \(m.kind) \(m.error) \(m.name)")
+            ReceiptDesk.shared.noteError(dishID: dish.id, kind: .audio, message: "\(m.name) (\(m.kind))")
+        }
+        guard audioMissShown < 3 else { return }
+        audioMissShown += 1
+        let first = misses[0].shortName
+        let more = misses.count > 1 ? " 외 \(misses.count - 1)개" : ""
+        showToast("소리 파일이 게임에 없어요 · \(first)\(more)")
+    }
+
     private func startHardText() {
         HardKeyText.shared.start(korean: entryKorean ?? Self.prefersKorean(dish)) { op in
             if DevEnv["BINGSU_KEYDEBUG"] == "1" { NSLog("[BrassBowl] hardware text \(op)") }
@@ -715,12 +740,13 @@ struct BrassBowlContainerView: View {
 
     /// 일시정지 화면에서 바꾼 패드 값은 이 게임에만 저장한다
     private func setPadHere(_ p: PadPrefs) {
-        prefsStore.update(dish.id) { $0.pad = p }
+        prefsStore.setPad(p, for: dish.id)
     }
 
     /// "모든 게임에 적용": 지금 값을 전역 설정으로 쓰고 이 게임은 전역을 따르게 한다
     private func applyPadToAll() {
-        PadPrefs.setGlobal(padPrefs)
+        // 이 게임의 저장값(가리키는 패드 + 바깥 설정)을 그대로 전역으로 (패드를 복사하지 않는다)
+        PadPrefs.setGlobal(prefsStore.storedPad(for: dish.id))
         prefsStore.update(dish.id) { $0.pad = nil }
         showToast("모든 게임에 적용했어요")
     }
@@ -792,7 +818,6 @@ struct BrassBowlContainerView: View {
         if scoopShown { out += [.save, .load] }
         out += PadKind.allCases.map { .kind($0) } + (p.kind == .oneHand ? [.leftHand] : []) + [.size, .opacity, .hidePad, .labels]
         if p.providesStick() { out.append(.floating) }
-        out.append(.editLayout)
         if prefsStore.prefs(for: dish.id).pad != nil { out.append(.applyAll) }
         out += [.volume, .mixAudio, .rumble]
         if Rumble.shared.enabled { out += [.rumbleStrength, .btSafe] }

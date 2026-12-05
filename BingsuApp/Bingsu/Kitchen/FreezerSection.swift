@@ -92,12 +92,14 @@ final class FreezerModel: ObservableObject {
 
 struct FreezerSection: View {
     @ObservedObject var model: FreezerModel
+    /// 게임 중 일시정지에서 연 설정인가. 게임을 끝내면 이 설정 시트도 함께 닫히므로 세이브 화면이 알아야 한다
+    var inGame = false
     @ObservedObject private var igloo = Igloo.shared
 
     var body: some View {
         Section {
             NavigationLink {
-                SaveFilesView(dish: model.freezer.dish)
+                SaveFilesView(dish: model.freezer.dish, inGame: inGame)
             } label: {
                 LabeledContent("세이브 파일", value: model.fileCount == 0 ? "없음" : "\(model.fileCount)개")
             }

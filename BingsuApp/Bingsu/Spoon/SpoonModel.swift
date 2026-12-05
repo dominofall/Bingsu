@@ -572,6 +572,10 @@ struct CutlerySet {
     var dpadAsStick = false
     /// LT/RT 를 꼭 써야 하는 게임. 기본·레트로·한손 배치에는 트리거가 없어서, 게임별로 따로 고르지 않았으면 스틱 배치로 연다
     var needsTriggers = false
+    /// 아날로그 이동을 쓰는 게임 (십자키로도 걸을 수는 있지만 스틱이 맞는 게임)
+    var needsSticks = false
+    /// 오른쪽 스틱으로 시점·카메라를 돌리는 게임. 두 스틱과 십자키가 다 있는 배치는 Xbox 전체뿐이다
+    var usesRightStick = false
 
     func label(_ b: PadButton, mode: Mode) -> String? { labels[mode]?[b] ?? labels[.field]?[b] }
 
@@ -616,7 +620,7 @@ struct CutlerySet {
     static let pokebonk = CutlerySet(
         transport: .gamepad,
         labels: [.field: [.a: "확인", .b: "뒤로"]],
-        keys: [:], stickKeys: [:], dpadAsStick: true)
+        keys: [:], stickKeys: [:], dpadAsStick: true, needsSticks: true, usesRightStick: true)
 
     /// 기본 게임 "Bingsu": A(Z)로 얼음 갈기, 십자키(방향키)로 토핑
     static let sampleGame = CutlerySet(
@@ -635,5 +639,24 @@ struct CutlerySet {
         if dish.recipe == .rpgMakerMV { return .rpgMakerMV }  // Bowl/CutlerySet+MV.swift
         if dish.isRemote { return CutlerySet(transport: .keyboard, labels: [:], keys: [:], stickKeys: [:]) }
         return .keyboardDefault
+    }
+
+    /// 게임을 처음 켤 때 어떤 가상 패드 배치로 열지 (2026-11-26 규칙, 9.1).
+    /// 게임이 **실제로 쓰는 조작**만 보고 고른다 — 쓰지 않는 버튼이 화면과 엄지를 차지하지 않게:
+    ///  1. 오른쪽 스틱으로 시점을 돌리는 게임 → **Xbox 전체** (두 스틱 + 십자키가 다 있는 유일한 배치)
+    ///  2. 아날로그 이동이나 LT·RT 가 필요한 게임 → **스틱**
+    ///  3. 확인·취소(+메뉴·보기·방향)만 쓰는 게임 → **레트로** (십자키가 가장 크고 버튼이 둘)
+    ///  4. 그 밖 — RPG Maker 계열처럼 ABXY·L·R 를 쓰는 게임 → **기본**
+    /// 한손(세로)은 쓰는 사람이 고르는 배치라 규칙이 고르지 않는다. 사용자가 고른 값이 늘 먼저다
+    /// (`DishPrefsStore.effectivePad(for dish:)`: 이 게임 설정 › 전역에서 고른 종류 › 이 규칙).
+    /// 꼬리표가 없는 게임(주소로 넣은 웹 게임)은 기본으로 둔다 — 그 게임은 패드 자체를 숨기고 시작한다
+    static func suggestedKind(for dish: Dish) -> PadKind {
+        let c = forDish(dish)
+        if c.usesRightStick { return .full }
+        if c.needsSticks || c.needsTriggers { return .standard }
+        let used = Set((c.labels[.field] ?? [:]).keys).union((c.labels[.battle] ?? [:]).keys)
+        let retroEnough: Set<PadButton> = [.a, .b, .view, .menu, .up, .down, .left, .right]
+        if !used.isEmpty, used.isSubset(of: retroEnough) { return .retro }
+        return .simple
     }
 }

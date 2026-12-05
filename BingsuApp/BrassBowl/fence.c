@@ -220,7 +220,17 @@ static int check(const char *op, int dirfd, const char *path, Mode m) {
     // 그 밖은 링크를 풀어서 본다 (/var → /private/var, 상위 폴더로 빠지는 길)
     char canon[FENCE_BUF];
     canonical(abs, canon);
-    if (decide(m, canon) && (m == WRITE || under(&g_code, abs) || !under(&g_protect, abs))) return 1;
+    if (decide(m, canon)) {
+        // 푼 경로가 허용 폴더 안이면 통과한다 — 글자가 달라도 같은 폴더다.
+        // 같은 폴더를 적는 방법은 여럿이다: 유니코드 표기(é 한 글자 / e + 악센트, 한글 조합·분리),
+        // 대소문자, 심볼릭 링크, 끝 슬래시·`/./`. 글자만 맞대면(218줄) 이것들이 전부 "모르는 폴더"가 된다.
+        // 컨테이너 전체가 보호 구역이라 예전 규칙(`!under(&g_protect, abs)`)으로는 게임 폴더조차 읽기가 막혔다
+        // — 쓰기만 빠져나가서, 파일은 읽고 쓰는데 Dir.chdir 에서만 Errno::EACCES 로 죽었다
+        // (포켓몬스터 소원의 별, id 에 'é', 2026-11-26 제보. 빌드 46 부터).
+        if (m == WRITE || under(&g_read, canon) || under(&g_write, canon) || under(&g_code, canon)) return 1;
+        // 허용 폴더 밖이면 예전 규칙 그대로: 적은 그대로가 보호 구역 밖이어야 한다
+        if (under(&g_code, abs) || !under(&g_protect, abs)) return 1;
+    }
     note(op, abs);
     errno = EACCES;
     return 0;
