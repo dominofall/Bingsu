@@ -204,6 +204,18 @@ struct BowlContainerView: View {
                 .transition(.opacity)
                 .zIndex(5)
             }
+            if soundOff, soundOffShown, !showMenu, !showEditor {
+                VStack {
+                    Button { NotificationCenter.default.post(name: GlassBowl.soundOnRequest, object: nil) } label: {
+                        ToastBadge(text: "이어폰이 빠져 소리를 껐어요 · 눌러서 켜기")
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 10)
+                    Spacer()
+                }
+                .transition(.opacity)
+                .zIndex(6)
+            }
             if let w = credentialWarning, !showMenu {
                 VStack {
                     CredentialBanner(warning: w) { withAnimation { credentialWarning = nil } }
@@ -226,6 +238,8 @@ struct BowlContainerView: View {
             }
         }
         .persistentSystemOverlays(visible ? .hidden : .automatic)
+        // 게임 중 화면 가장자리를 쓸어도 홈·알림·제어 센터가 바로 끼어들지 않게 한 번 더 쓸어야 열리게 한다 (iOS 게임 방식)
+        .defersSystemGestures(on: visible ? .all : [])
         .statusBarHidden(visible)
         .sheet(isPresented: $showSettings) { DishSettingsView(dish: dish, onReceipt: openReceiptFromSettings) }
         .sheet(isPresented: $showStates, onDismiss: refreshSaves) { ScoopListView(model: stateList) }
@@ -245,6 +259,8 @@ struct BowlContainerView: View {
         .onChange(of: avoidCamera) { _, _ in nudgeWebViewSize() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .inactive, visible, Date().timeIntervalSince(lastAutoTry) > 60 { autoSave("leave") }
+            // 제어 센터·알림·앱 전환기 등으로 잠깐 비활성이 되면 iOS 게임처럼 일시정지 화면으로 멈춘다
+            if phase != .active, visible, !showMenu, !showEditor { openPause() }
             if phase == .active { nudgeWebViewSize() }
             if phase != .active { flush(); spoon.releaseAll(); keyStrip.releaseAll() }
             // 앱이 안 보이면 게임 소리와 무음 <audio> 를 멈춘다. 무음 재생이 돌고 있으면 WebKit 이 백그라운드에서도
@@ -257,6 +273,17 @@ struct BowlContainerView: View {
             showReturnToast()
         }
         .onChange(of: webView) { _, wv in spoon.webView = wv; keyStrip.webView = wv; sendPadTouch(padShown, to: wv) }
+        // 이어폰이 빠지면 게임은 계속 돌고 소리만 꺼진다. 켜는 법을 잠깐 알린다 (GlassBowl 이 보냄)
+        .onReceive(NotificationCenter.default.publisher(for: GlassBowl.soundOffChanged)) { n in
+            soundOff = n.userInfo?["off"] as? Bool ?? false
+            if soundOff { showSoundOff() } else { withAnimation { soundOffShown = false } }
+        }
+        // 전화·알람으로 소리가 끊기면 일시정지 화면으로 멈춘다 (GlassBowl 이 보냄)
+        .onReceive(NotificationCenter.default.publisher(for: GlassBowl.autoPause)) { n in
+            guard visible, !showMenu, !showEditor else { return }
+            NSLog("[Bowl] auto pause: \(n.userInfo?["why"] as? String ?? "?")")
+            openPause()
+        }
         .onChange(of: padShown) { _, on in sendPadTouch(on) }
         .onChange(of: posture.notice) { _, on in if on { showEditor = false; openPause() } }
         .onChange(of: visible) { _, v in
@@ -308,6 +335,7 @@ struct BowlContainerView: View {
                 recorder?.ingest(fps: t.fps, p95: t.frameP95ms, stutters: t.lastStutters, memoryMB: t.memoryMB, thermal: th)
                 coolDown(th)   // 사다리는 머문 시간으로 움직이므로 샘플마다 본다
             }
+            thermometer.onGauge = { [weak recorder] g in recorder?.ingestGauge(totalMB: g.totalMB, fixHit: g.fixHit, fixMiss: g.fixMiss) }
             recorder.onBenchmark = { b in
                 showToast("이 기기 권장 설정: \(b.quality.label) · 평균 \(Int(b.avgFps.rounded()))fps")
             }
@@ -476,7 +504,7 @@ struct BowlContainerView: View {
             quality: SyrupShelf.forDish(dish).hides("quality") ? nil
                 : Binding(get: { prefsStore.prefs(for: dish.id).quality }, set: { q in prefsStore.update(dish.id) { $0.quality = q } }),
             musicRate: dish.knownWeb == .pokerogue || dish.recipe == .electron ? Binding(get: { prefsStore.prefs(for: dish.id).musicRate }, set: setMusicRate) : nil,
-            drawFix: Binding(get: { prefsStore.prefs(for: dish.id).drawFix == true }, set: setDrawFix),
+            drawFix: Binding(get: { prefsStore.prefs(for: dish.id).drawFix != false }, set: setDrawFix),
             runningQuality: quality, showHUD: $showHUD,
             onResume: { closePause() },
             onHome: { autoSave("home"); closePause(resume: false); flush(); spoon.releaseAll(); onHome(); Igloo.shared.afterPlay(dish, stillRunning: true) },
@@ -536,6 +564,17 @@ struct BowlContainerView: View {
         if resume { TeaSpoonLink.shared.setContext(game: dish.title, state: .playing) }
         withAnimation(.easeOut(duration: 0.18)) { showMenu = false }
         if resume { setWebAudioHeld(false) }
+        if resume, soundOff { showSoundOff() }   // 멈춘 사이 빠졌거나 아직 꺼진 채면 다시 알린다
+    }
+
+    @State private var soundOff = false
+    @State private var soundOffShown = false
+    @State private var soundOffTurn = 0
+    private func showSoundOff() {
+        soundOffTurn += 1
+        let turn = soundOffTurn
+        withAnimation { soundOffShown = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { if turn == soundOffTurn { withAnimation { soundOffShown = false } } }
     }
 
     /// 일시정지 화면에서 바꾼 패드 값은 이 게임에만 저장한다 (9.3)
@@ -559,7 +598,7 @@ struct BowlContainerView: View {
 
     /// 3D 그리기 가속: 저장하고 지금 페이지에도 바로 적용한다 (BowlScripts.drawFix)
     private func setDrawFix(_ on: Bool) {
-        prefsStore.update(dish.id) { $0.drawFix = on ? true : nil }
+        prefsStore.update(dish.id) { $0.drawFix = on ? nil : false }
         webView?.evaluateJavaScript("window.__bingsuDrawFix = \(on)", completionHandler: nil)
     }
 
@@ -639,7 +678,7 @@ struct BowlContainerView: View {
             case .rumble?: UserDefaults.standard.set(!Rumble.shared.enabled, forKey: Rumble.key)
             case .btSafe?: UserDefaults.standard.set(!Rumble.shared.btSafe, forKey: Rumble.btSafeKey)
             case .hud?: showHUD.toggle()
-            case .drawFix?: setDrawFix(prefsStore.prefs(for: dish.id).drawFix != true)
+            case .drawFix?: setDrawFix(prefsStore.prefs(for: dish.id).drawFix == false)
             case .avoidCamera?: avoidCamera.toggle()
             case .save?: saveNew()
             case .load?: openStates()
@@ -795,6 +834,8 @@ struct BowlContainerView: View {
 
     /// 게임 소리(AudioContext)와 무음 모드용 무음 <audio> 를 함께 멈추거나 다시 켠다
     private func setWebAudioHeld(_ held: Bool) {
+        // 긴 곡 빙수가 틀기(BowlMusic)는 페이지를 거치지 않고 바로 멈춘다 — 웹 소리와 같은 순간에
+        NotificationCenter.default.post(name: BowlMusic.holdNote, object: nil, userInfo: ["held": held])
         webView?.evaluateJavaScript("window.__bingsu && __bingsu.\(held ? "pause" : "resume")(); window.__bingsuSilentHold && __bingsuSilentHold(\(held))",
                                     completionHandler: nil)
     }
@@ -840,13 +881,23 @@ struct BowlContainerView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showToast(t) }
     }
 
-    /// 게임이 처음부터 다시 떴다: 기록하고, 메모리 때문이면 알린다 (반복되면 화질 낮음 권장)
+    /// 게임이 처음부터 다시 떴다: 기록하고, 꺼진 이유를 어림해 알린다 (반복되면 화질 낮음 권장).
+    /// 앱은 웹 프로세스가 왜 꺼졌는지 받지 못한다 — 단서(안 보임·메모리 경고)가 없으면 메모리라고 단정하지 않는다 (docs/memory/PLAN.md 1장)
     private func restarted(_ kind: PerfRestart.Kind) {
         let hidden = !visible || scenePhase != .active
-        recorder.noteRestart(kind, memoryMB: thermometer.memoryMB, thermal: thermometer.thermal, background: hidden)
+        let warnings = MemoryWatch.shared.recent(within: 60)
+        let gaugeMB = thermometer.gauge?.totalMB
+        // 계기 기준(limitMB)은 실기기에서 잰 뒤 정한다 — 그 전에는 기록만 (docs/memory/PLAN.md 3장)
+        let cause = kind == .crash ? RestartCause.guess(hidden: hidden, recentWarnings: warnings, gaugeMB: gaugeMB, limitMB: nil) : nil
+        recorder.noteRestart(kind, memoryMB: thermometer.memoryMB, thermal: thermometer.thermal, background: hidden,
+                             cause: cause, warnings: kind == .crash ? warnings : nil, gaugeMB: kind == .crash ? gaugeMB : nil)
         guard kind == .crash else { return }
         crashes += 1
         if hidden { toastOnReturn = "안 보이는 동안 iOS가 게임을 닫아서 다시 불러왔어요"; return }
+        guard cause == .memory else {
+            showToast(crashes >= 2 ? "게임 화면이 또 멈춰서 다시 불러왔어요" : "게임 화면이 멈춰서 다시 불러왔어요")
+            return
+        }
         // 포켓로그는 캔버스가 1920×1080 고정이라 화질 '낮음'(devicePixelRatio)으로 메모리가 줄지 않는다
         let qualityHelps = dish.knownWeb != .pokerogue
         if crashes >= 2 && qualityHelps && quality != .low {

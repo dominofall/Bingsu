@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		007C4133F5CE9417FAFB1F8E /* MemoryWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BE7B1C4FE621A2E7BFF5C8D /* MemoryWatch.swift */; };
 		008257D02864435B01ADB4CE /* JamHarvest.swift in Sources */ = {isa = PBXBuildFile; fileRef = E857BB590F32A792A5DC925D /* JamHarvest.swift */; };
 		01C4C2BA757511098D92A29F /* SkinShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 001477F31C2902EBE1C62873 /* SkinShelf.swift */; };
 		03C9E6D6E2590A033F906494 /* MVMZProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01B71C2BBEE0E1E2C20B5425 /* MVMZProbe.swift */; };
@@ -45,6 +46,7 @@
 		30426E878CBDBA5037F92225 /* ReceiptDesk.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEA926567061B5F64CACA3C /* ReceiptDesk.swift */; };
 		309AFAE9D57DADE98025013E /* AppleNMT.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1056A9756E8510F5930C893F /* AppleNMT.swift */; };
 		32FB99470C10C7515163DB9D /* JamTone.swift in Sources */ = {isa = PBXBuildFile; fileRef = 682461F1459A63AB4C599C40 /* JamTone.swift */; };
+		33559F4B7752DBEDD9D249F1 /* stb_vorbis.c in Sources */ = {isa = PBXBuildFile; fileRef = 25DE9DB0833DDC7C8A7C5016 /* stb_vorbis.c */; settings = {COMPILER_FLAGS = "-w"; }; };
 		35B8B8BC3B7AA9D6BF34D6A9 /* Rumble.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEC288489930339F81A0B372 /* Rumble.swift */; };
 		361709CB6DE75C12A61E7C62 /* JamHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A256934C2C593501F9E19F36 /* JamHomeView.swift */; };
 		3686FFF4F5D988624418C15B /* HardKeyText.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD580B2045D6BF6C337BA75D /* HardKeyText.swift */; };
@@ -88,6 +90,7 @@
 		7A5A72B051C1340CC9A54F4A /* JamIntroView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20ABE92C10D489F94B001A9 /* JamIntroView.swift */; };
 		7BAE4F8F89B52ABF21C05DE6 /* IglooSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 989577B7C6251DD25703E9D4 /* IglooSelfTest.swift */; };
 		7EA7AF170D697C797A78DEDE /* ReceiptView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B974D4C2D35B1066724DD0C /* ReceiptView.swift */; };
+		8009E65E6606077CB5DE7355 /* BowlMusic.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63442821E9B434FE1C23CF77 /* BowlMusic.swift */; };
 		806B615F921E216179772FA8 /* JamChunker.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB4085103CCF2920D1ACC326 /* JamChunker.swift */; };
 		80950D9AA7313C118A603F43 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 6B6355752F363DBD24157CFD /* ZIPFoundation */; };
 		8178FA3A8414EAD6279534CB /* JamHarvestCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6851E7335D30E8BF19193270 /* JamHarvestCache.swift */; };
@@ -95,6 +98,7 @@
 		83FF9626499DF6D3BF2B1E45 /* SpoonLayoutEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44A9111A0EFCB4E6077F87B /* SpoonLayoutEditor.swift */; };
 		84FA2E5A102A659AE30BC796 /* RedBeanSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA41D1EFC90FC38A85080DAB /* RedBeanSelfTest.swift */; };
 		858ECDC4050D5C85DDEAFCD5 /* JamSense.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9687E98067A1445E319737FB /* JamSense.swift */; };
+		8600F79B9D8AC7C6D344D69C /* BowlScripts+SheetTrim.swift in Sources */ = {isa = PBXBuildFile; fileRef = B948AA939E087370BEE2EF0E /* BowlScripts+SheetTrim.swift */; };
 		8616F3FC74E026DF0C7D538D /* RecipeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF71D97A8C5CCC358C42466C /* RecipeDetector.swift */; };
 		866B4333D49494BBE99EB0D7 /* ToppingSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64DAB882F54BA5456D4A5D20 /* ToppingSelfTest.swift */; };
 		873EBD1C3BDB5643D6CFBDAF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1BD54A9083923324A55BBA30 /* Assets.xcassets */; };
@@ -119,6 +123,7 @@
 		9E0A32648E672FFAB3971FA3 /* SafeUnzip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A7A0B09C564E1653D5C9CD7 /* SafeUnzip.swift */; };
 		9E8F059C4857832F188B63EC /* Skins in Resources */ = {isa = PBXBuildFile; fileRef = 48BB60E7EE47E4EFE608E71C /* Skins */; };
 		9FF8B2874685DD0CF7022BD8 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = 05530461C9ACF9DF10D9D361 /* LICENSE */; };
+		A00D73169042510D61780603 /* BowlScripts+Gauge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 289770F189CA5D78E52A2B3B /* BowlScripts+Gauge.swift */; };
 		A19DE2FD6A4262314B47E7CC /* IceJar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F62B824E825EB49F394F898 /* IceJar.swift */; };
 		A39E60F05760EFEC57D01C38 /* PostureWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 947C85FB384EF98923C3D2CA /* PostureWatch.swift */; };
 		A71C3635FC5D585D49FFAAD8 /* JamMarshal.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01DA2E5C6DE318E2D889EE6 /* JamMarshal.swift */; };
@@ -232,8 +237,10 @@
 		22CE8BE9A0CD89F8F71AA467 /* ScoopShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoopShelf.swift; sourceTree = "<group>"; };
 		23F360FC8FB7EEB8C30A452D /* SpoonOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpoonOverlay.swift; sourceTree = "<group>"; };
 		24CD7FC687C0D9D4804DB3D3 /* BingsuWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BingsuWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		25DE9DB0833DDC7C8A7C5016 /* stb_vorbis.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = stb_vorbis.c; sourceTree = "<group>"; };
 		274D829490F7897F6025F5FA /* WhatsNewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsNewView.swift; sourceTree = "<group>"; };
 		2851AF9D86A7BC63BFE83C44 /* Rumble */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Rumble; path = Bingsu/Resources/Rumble; sourceTree = SOURCE_ROOT; };
+		289770F189CA5D78E52A2B3B /* BowlScripts+Gauge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BowlScripts+Gauge.swift"; sourceTree = "<group>"; };
 		290352580105CA4C5E235918 /* Topping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Topping.swift; sourceTree = "<group>"; };
 		295FCF0A4046752C77CFFBC8 /* IceTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IceTray.swift; sourceTree = "<group>"; };
 		2C21A849703554258828BC24 /* DeliveryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeliveryView.swift; sourceTree = "<group>"; };
@@ -246,6 +253,7 @@
 		3617925A02610223A49BE51D /* IceBowl */ = {isa = PBXFileReference; lastKnownFileType = folder; name = IceBowl; path = Bingsu/Resources/IceBowl; sourceTree = SOURCE_ROOT; };
 		36B255EE9907F6F27B5A0B05 /* GameFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameFrame.swift; sourceTree = "<group>"; };
 		37105115927CA826EDF1F164 /* PerfLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfLog.swift; sourceTree = "<group>"; };
+		39E31149866C34DE8E8377E2 /* Bingsu-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Bingsu-Bridging-Header.h"; sourceTree = "<group>"; };
 		3B0758967469219BAF81DE3D /* GreenTeaSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GreenTeaSelfTest.swift; sourceTree = "<group>"; };
 		3BCE4B25C91A30226FA7CE67 /* Glass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Glass.swift; sourceTree = "<group>"; };
 		40E7D89D0BB50A2440CCD1F5 /* JamPolish.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JamPolish.swift; sourceTree = "<group>"; };
@@ -255,6 +263,7 @@
 		44E73D769F710A7DD60B9162 /* KeyStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyStrip.swift; sourceTree = "<group>"; };
 		48BB60E7EE47E4EFE608E71C /* Skins */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Skins; path = Bingsu/Resources/Skins; sourceTree = SOURCE_ROOT; };
 		49B4D5537C2D5A99BA926C8A /* ToppingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToppingView.swift; sourceTree = "<group>"; };
+		4BE7B1C4FE621A2E7BFF5C8D /* MemoryWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryWatch.swift; sourceTree = "<group>"; };
 		4C7DF0C151691866EEB6446A /* GlassBowl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassBowl.swift; sourceTree = "<group>"; };
 		4D21C1CC71DE7C6BC818538A /* BrassBowlEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrassBowlEngine.swift; sourceTree = "<group>"; };
 		4E01E8A6B889DBD7F8F47948 /* AddWebGameView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddWebGameView.swift; sourceTree = "<group>"; };
@@ -267,6 +276,7 @@
 		5DEFBB1603E15435AF0C93B5 /* JamSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JamSettingsView.swift; sourceTree = "<group>"; };
 		5EE0ADB93C88F0A0601CBAE5 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		5F1250CF48A95B9BE9B5A03B /* MenuButtonPlace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuButtonPlace.swift; sourceTree = "<group>"; };
+		63442821E9B434FE1C23CF77 /* BowlMusic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BowlMusic.swift; sourceTree = "<group>"; };
 		6347769D91AB390B00D45A1D /* ReceiptSlipView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiptSlipView.swift; sourceTree = "<group>"; };
 		64DAB882F54BA5456D4A5D20 /* ToppingSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToppingSelfTest.swift; sourceTree = "<group>"; };
 		661EF2D16CB92E30DD75247E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -302,6 +312,7 @@
 		8E49B2EBF23AB3180789D1B1 /* RumbleSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RumbleSet.swift; sourceTree = "<group>"; };
 		90281D0FB1A3E8687F1DA57F /* TeaSpoonWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeaSpoonWire.swift; sourceTree = "<group>"; };
 		93A4FDE53502C75F063E7580 /* Dish.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dish.swift; sourceTree = "<group>"; };
+		94499E34CD08E15D9BB2DE2A /* BingsuVorbis.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BingsuVorbis.h; sourceTree = "<group>"; };
 		947C85FB384EF98923C3D2CA /* PostureWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostureWatch.swift; sourceTree = "<group>"; };
 		94869721A2A46AE8698BB186 /* Bingsu.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Bingsu.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		951F52C6DE8A88B0F81EB3A8 /* SaveCardParse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveCardParse.swift; sourceTree = "<group>"; };
@@ -325,6 +336,7 @@
 		B34393F506CCC8FEC90F58EC /* PauseBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PauseBoard.swift; sourceTree = "<group>"; };
 		B4AC8362941BBB261C4EB458 /* THIRD_PARTY_LICENSES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_LICENSES.md; sourceTree = "<group>"; };
 		B87B707176D3524F29F374CD /* SyrupSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyrupSelfTest.swift; sourceTree = "<group>"; };
+		B948AA939E087370BEE2EF0E /* BowlScripts+SheetTrim.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BowlScripts+SheetTrim.swift"; sourceTree = "<group>"; };
 		B9AA12D66076EDF9BE16E4DE /* Translate */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Translate; path = Bingsu/Resources/Translate; sourceTree = SOURCE_ROOT; };
 		BA41D1EFC90FC38A85080DAB /* RedBeanSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedBeanSelfTest.swift; sourceTree = "<group>"; };
 		BBD4724FB3CF8E194F10A6CE /* PerfSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfSection.swift; sourceTree = "<group>"; };
@@ -412,10 +424,13 @@
 			children = (
 				A2253E1CC5483C9EF25653A7 /* AuthPopupView.swift */,
 				C4FE01E2A220C5F817EA754F /* BowlContainerView.swift */,
+				63442821E9B434FE1C23CF77 /* BowlMusic.swift */,
 				06835BD01F64601441316486 /* BowlScripts.swift */,
 				446048731C29E1FFA5AB54CF /* BowlScripts+Electron.swift */,
+				289770F189CA5D78E52A2B3B /* BowlScripts+Gauge.swift */,
 				1A66EB3999ED445C5036805F /* BowlScripts+Node.swift */,
 				33D38BD9C92C1A38B995564F /* BowlScripts+NW.swift */,
+				B948AA939E087370BEE2EF0E /* BowlScripts+SheetTrim.swift */,
 				88D2C5038EA7A4CD4E55C024 /* BowlScripts+Straw.swift */,
 				E47F5AE906F2777AED2075B5 /* CutlerySet+MV.swift */,
 				36B255EE9907F6F27B5A0B05 /* GameFrame.swift */,
@@ -436,8 +451,18 @@
 				8485F29BA93E4519E798681C /* StrawKeys.swift */,
 				D3EFFDFBA2441A1692ED8D7E /* StrawSelfTest.swift */,
 				87A4263B46A1BAAD0B9F4248 /* ToastBadge.swift */,
+				3BF72ABB7217CE14CAEF9CAE /* Vorbis */,
 			);
 			path = Bowl;
+			sourceTree = "<group>";
+		};
+		3BF72ABB7217CE14CAEF9CAE /* Vorbis */ = {
+			isa = PBXGroup;
+			children = (
+				94499E34CD08E15D9BB2DE2A /* BingsuVorbis.h */,
+				25DE9DB0833DDC7C8A7C5016 /* stb_vorbis.c */,
+			);
+			path = Vorbis;
 			sourceTree = "<group>";
 		};
 		6BAE98E485D28C89720D3142 /* Bingsu */ = {
@@ -457,6 +482,7 @@
 				9B0C29D2FA08C92BF5E6C085 /* CompatReport.swift */,
 				E2983C24C173522B3B218825 /* DiagLog.swift */,
 				CD7B735213179C351F2946A9 /* HeatLadder.swift */,
+				4BE7B1C4FE621A2E7BFF5C8D /* MemoryWatch.swift */,
 				37105115927CA826EDF1F164 /* PerfLog.swift */,
 				ADEA926567061B5F64CACA3C /* ReceiptDesk.swift */,
 				BF6697C093C036FEE4E72662 /* ReceiptSlip.swift */,
@@ -533,6 +559,7 @@
 		B97A3E7F8EAD4DD6E10871BA /* Bingsu */ = {
 			isa = PBXGroup;
 			children = (
+				39E31149866C34DE8E8377E2 /* Bingsu-Bridging-Header.h */,
 				14F7C6254E82FAB6E79DBEF2 /* Bingsu.entitlements */,
 				D6978C04CA2ADD704CA9AA28 /* App */,
 				287E60A6CC0E048B0A445987 /* Bowl */,
@@ -848,9 +875,12 @@
 				3F9C8B08153A870F7027FB42 /* AutoCover.swift in Sources */,
 				21ABF4514382A8BC12365874 /* BingsuApp.swift in Sources */,
 				C13D0F2FACFAB5F2F2DAF7BB /* BowlContainerView.swift in Sources */,
+				8009E65E6606077CB5DE7355 /* BowlMusic.swift in Sources */,
 				D6D21D17564591FE3F5C2F09 /* BowlScripts+Electron.swift in Sources */,
+				A00D73169042510D61780603 /* BowlScripts+Gauge.swift in Sources */,
 				AD18AD784AD7D6EAB9099C5F /* BowlScripts+NW.swift in Sources */,
 				1A0BCA76F8407489CBFF8E2E /* BowlScripts+Node.swift in Sources */,
+				8600F79B9D8AC7C6D344D69C /* BowlScripts+SheetTrim.swift in Sources */,
 				BD7D267FA35030DEFE06BED6 /* BowlScripts+Straw.swift in Sources */,
 				4D166909B14201F76C0EE963 /* BowlScripts.swift in Sources */,
 				C90E8C11C3038613DCEF2D5B /* BrassBowlContainerView.swift in Sources */,
@@ -928,6 +958,7 @@
 				E89929A0A7F34028CD8A56B3 /* KeyStrip.swift in Sources */,
 				945A7EDEC7444DF3FDEDBC00 /* LongSpoon.swift in Sources */,
 				03C9E6D6E2590A033F906494 /* MVMZProbe.swift in Sources */,
+				007C4133F5CE9417FAFB1F8E /* MemoryWatch.swift in Sources */,
 				E94ED9F9E71A3D4D65EE7699 /* MenuBoardStore.swift in Sources */,
 				F6BE8D5E84C05252738D157A /* MenuBoardView.swift in Sources */,
 				3B53B501F15EC7F4D16A9060 /* MenuButtonPlace.swift in Sources */,
@@ -993,6 +1024,7 @@
 				79B9367EDD5B2DB392300A17 /* ToppingView.swift in Sources */,
 				175CF3F1248AA510C122057F /* WebGames.swift in Sources */,
 				CF8EA9D5B133041A57293324 /* WhatsNewView.swift in Sources */,
+				33559F4B7752DBEDD9D249F1 /* stb_vorbis.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1036,6 +1068,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.minwoo.bingsu;
 				PRODUCT_NAME = Bingsu;
 				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "Bingsu/Bingsu-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
@@ -1088,7 +1121,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 64;
+				CURRENT_PROJECT_VERSION = 67;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -1150,7 +1183,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 64;
+				CURRENT_PROJECT_VERSION = 67;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1202,6 +1235,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.minwoo.bingsu;
 				PRODUCT_NAME = Bingsu;
 				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "Bingsu/Bingsu-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;

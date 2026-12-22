@@ -253,6 +253,10 @@ struct DishSettingsView: View {
                     }
                 }
 
+                #if DEBUG
+                if dish.recipe != .mkxp { DebugTextSplitSection(dishID: dish.id) }
+                #endif
+
                 // 게임 중(일시정지 › 이 게임 설정 더 보기)에만: 성능 기록과 진단 정보.
                 // 화질·프레임 제한은 일시정지 화면 "화면·성능"에 있어 여기 두지 않는다.
                 // 진단 정보는 지금 화면 상태·게임 화면을 같이 담아야 쓸모가 있어 홈에서는 내놓지 않는다
@@ -419,3 +423,49 @@ struct RumbleSettingsView: View {
         refreshRumble()
     }
 }
+
+#if DEBUG
+/// 디버그 빌드에만 보이는 칸: 글자 나눠 그리기 (메모리 비교 시험, BowlScripts.textSplit)
+private struct DebugTextSplitSection: View {
+    let dishID: String
+    @State private var on = false
+    @State private var musicOn = false
+    @State private var trimOn = false
+    @State private var sfxOn = false
+
+    var body: some View {
+        Section {
+            Toggle(isOn: $on) {
+                Text("글자 나눠 그리기")
+                Text("캔버스 글자를 한 글자씩 그려 메모리가 쌓이는지 비교해요")
+            }
+            .onChange(of: on) { _, v in UserDefaults.standard.set(v, forKey: BowlScripts.textSplitKey(dishID)) }
+            Toggle(isOn: $musicOn) {
+                Text("긴 곡 빙수가 틀기")
+                Text("배경음악을 웹에서 풀지 않고 빙수가 직접 틀어요 (포켓몬 레조넌스만)")
+            }
+            .onChange(of: musicOn) { _, v in UserDefaults.standard.set(v, forKey: BowlScripts.musicHandKey(dishID)) }
+            Toggle(isOn: $trimOn) {
+                Text("효과 그림판 자르기")
+                Text("기술 효과 그림판에서 칠해진 칸만 남겨요 (포켓몬 레조넌스만)")
+            }
+            .onChange(of: trimOn) { _, v in UserDefaults.standard.set(v, forKey: BowlScripts.sheetTrimKey(dishID)) }
+            Toggle(isOn: $sfxOn) {
+                Text("효과음 캐시 비우기")
+                Text("배틀이 끝나면 효과음 캐시를 비워요 (포켓몬 레조넌스만)")
+            }
+            .onChange(of: sfxOn) { _, v in UserDefaults.standard.set(v, forKey: BowlScripts.sfxReleaseKey(dishID)) }
+        } header: {
+            Text("디버그")
+        } footer: {
+            Text("개발 빌드에만 보여요. 게임을 다시 켜면 적용돼요.")
+        }
+        .onAppear {
+            on = UserDefaults.standard.bool(forKey: BowlScripts.textSplitKey(dishID))
+            musicOn = UserDefaults.standard.object(forKey: BowlScripts.musicHandKey(dishID)) as? Bool ?? true
+            trimOn = UserDefaults.standard.bool(forKey: BowlScripts.sheetTrimKey(dishID))
+            sfxOn = UserDefaults.standard.bool(forKey: BowlScripts.sfxReleaseKey(dishID))
+        }
+    }
+}
+#endif

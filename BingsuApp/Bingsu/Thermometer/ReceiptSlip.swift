@@ -335,6 +335,8 @@ extension ReceiptSlip {
             s.lines.append(Line(key: "때", value: "\(stamp(x.start)) · 플레이 \(Int(x.playSeconds / 60))분 \(Int(x.playSeconds) % 60)초"))
             s.lines.append(Line(key: "FPS", value: String(format: "평균 %.1f · 최저 %.1f · 프레임 p95 %.1f ms · 끊김 %d", x.avgFps, x.minFps, x.p95ms, x.stutters)))
             s.lines.append(Line(key: "메모리 피크", value: "\(Int(x.memoryPeakMB)) MB (앱)"))
+            if let g = x.gaugePeakMB { s.lines.append(Line(key: "게임 메모리 피크", value: "\(Int(g)) MB (계기, 어림)")) }
+            if let h = x.drawFixHit, let m = x.drawFixMiss { s.lines.append(Line(key: "3D 그리기 가속", value: "맞음 \(h) · 어긋남 \(m)")) }
             s.lines.append(Line(key: "최고 발열", value: thermalText(x.thermalMax)))
             s.lines.append(Line(key: "화질", value: x.quality.label + (x.fpsCap.map { " · 프레임 제한 \($0)" } ?? "")))
             if r.sessions.count > 1 {
@@ -347,8 +349,9 @@ extension ReceiptSlip {
         }
         if let rs = r.restarts, !rs.isEmpty {
             for x in rs.suffix(3).reversed() {
-                let kind = x.kind == .crash ? "웹 프로세스 꺼짐(메모리 부족 추정)" : "게임이 스스로 새로고침"
-                s.raw.append("- \(stamp(x.at)) \(kind) · 연 지 \(Int(x.afterSeconds))초 · 앱 메모리 \(Int(x.memoryMB)) MB · 발열 \(thermalText(x.thermal))\(x.background ? " · 백그라운드" : "")")
+                let kind = x.kind == .crash ? "웹 프로세스 꺼짐(\(x.label))" : "게임이 스스로 새로고침"
+                let warn = ((x.warnings ?? 0) > 0 ? " · 메모리 경고 \(x.warnings!)번" : "") + (x.gaugeMB.map { " · 계기 \(Int($0)) MB" } ?? "")
+                s.raw.append("- \(stamp(x.at)) \(kind)\(warn) · 연 지 \(Int(x.afterSeconds))초 · 앱 메모리 \(Int(x.memoryMB)) MB · 발열 \(thermalText(x.thermal))\(x.background ? " · 백그라운드" : "")")
             }
         }
         return s

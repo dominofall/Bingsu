@@ -1,4 +1,4 @@
-# 게임 파일은 절대 커밋하지 않음 (권리·용량). PC 원본 게임·zip 은 Games/원본/ 에, 시뮬레이터 목록용은 Games/<id>/ 에
+# 게임 파일은 절대 커밋하지 않음 (권리·용량). 원본은 Games/원본/<게임>/, 엔진 시험용은 Games/시험/, 측정용 사본은 Games/측정/ (Games/README.md)
 Games/
 *.asar
 *.exe

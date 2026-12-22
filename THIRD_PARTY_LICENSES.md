@@ -8,9 +8,10 @@
 | [SwiftGlass](https://github.com/1998code/SwiftGlass) | 26.0.1 | MIT | 일시정지 화면과 게임 칩의 유리 효과 |
 | [@wasm-audio-decoders/ogg-vorbis](https://github.com/eshaz/wasm-audio-decoders) | 0.1.20 | MIT | iOS WebKit 이 못 푸는 Ogg Vorbis 효과음·BGM 디코딩 (`BingsuApp/Bingsu/Resources/ogg-vorbis-decoder.min.js`) |
 | libvorbis · libogg (위 디코더에 WebAssembly 로 포함) | — | BSD-3-Clause (Xiph.Org) | Vorbis 디코딩 |
+| [stb_vorbis](https://github.com/nothings/stb) | 1.22 | MIT 또는 퍼블릭 도메인 | 긴 배경음악(ogg)을 빙수가 직접 풀어 틀기 (`BingsuApp/Bingsu/Bowl/Vorbis/stb_vorbis.c`) |
 | [Phaser](https://github.com/phaserjs/phaser) | 3.80.1 | MIT | 가져오기 진행 그림의 픽셀 장면 (`IceBowl/index.html` 이 `SampleGame/dist/phaser.min.js` 를 같이 씁니다) |
 | [ZzFX](https://github.com/KilledByAPixel/ZzFX) (Micro) | 1.4.0 | MIT | 기본 게임 "Bingsu"의 효과음 합성 (`SampleGame/dist/zzfx.js`) |
-| [mkxp-z-apple-mobile](https://github.com/mateo-m/mkxp-z-apple-mobile) (mkxp-z 의 iOS 포크) | v9 (68efcd3, 고치지 않음) | GPL-3.0 + 추가 조건 (mkxp-z 부분은 GPL-2.0-or-later) | RPG Maker XP 게임 실행 엔진 `BrassBowl.framework` — 딸린 라이브러리는 아래 "RPG Maker XP 엔진" 절 |
+| [mkxp-z-apple-mobile](https://github.com/mateo-m/mkxp-z-apple-mobile) (mkxp-z 의 iOS 포크) | v9 (68efcd3, 빙수가 스크립트 한 개를 고침) | GPL-3.0 + 추가 조건 (mkxp-z 부분은 GPL-2.0-or-later) | RPG Maker XP 게임 실행 엔진 `BrassBowl.framework` — 딸린 라이브러리는 아래 "RPG Maker XP 엔진" 절 |
 
 RPG Maker XP 게임은 mkxp-z-apple-mobile 을 묶은 `BrassBowl.framework`(놋그릇)로 돌립니다. 이 엔진은 GNU GPL 이므로, 엔진을 묶어 넣은 빙수 앱 배포본도 GPL 조건(소스 제공 포함)을 따라야 합니다. 아래 "RPG Maker XP 엔진" 절을 보세요.
 
@@ -186,11 +187,11 @@ SOFTWARE.
 
 - **mkxp-z-apple-mobile** — GNU GPL 3.0, 원저작자가 7조로 덧붙인 조건(저작자 표시·출처·이름 사용)이 있음. 원문: 소스의 `LICENSE`, `ADDITIONAL-TERMS.md`. 빙수는 이 조건에 따라 위 저작자 표시를 앱 안 "설정 › 오픈소스 라이선스" 화면에 다른 고지와 같은 크기로, 주소를 누를 수 있게 보입니다.
 - **mkxp-z** — RGSS player for multiple platforms. Copyright (C) 2020-2024 Splendide Imaginarius and contributors, Copyright (C) 2013-2023 Jonas Kulla and contributors. GNU GPL 2.0 or later. https://github.com/mkxp-z/mkxp-z
-- 빙수가 넣은 판: 태그 v9, 커밋 `68efcd3`. 소스는 고치지 않았고, 빌드 옵션만 빙수 쪽 스크립트(`BingsuApp/BrassBowl/build-framework.sh`)로 정합니다.
+- 빙수가 넣은 판: 태그 v9, 커밋 `68efcd3` 을 고친 판(modified version)입니다. 고친 파일은 `scripts/preload/win32_wrap.rb` 하나로, 접속이 거절됐을 때 성공으로 처리하던 것을 바로잡았습니다(2026-12-18). 고친 내용 전체는 `BingsuApp/BrassBowl/patches/0001-win32-wrap-connect-so-error.patch` 에 있습니다. 빌드 옵션은 빙수 쪽 스크립트(`BingsuApp/BrassBowl/build-framework.sh`)로 정합니다.
 
 ### 소스 받는 법
 
-- 엔진: `git clone https://github.com/mateo-m/mkxp-z-apple-mobile && git -C mkxp-z-apple-mobile checkout 68efcd3`
+- 엔진: `git clone https://github.com/mateo-m/mkxp-z-apple-mobile && git -C mkxp-z-apple-mobile checkout 68efcd3` 로 받은 뒤, 빙수 소스의 `BingsuApp/BrassBowl/patches/0001-win32-wrap-connect-so-error.patch` 를 `git -C mkxp-z-apple-mobile apply <패치 파일의 전체 경로>` 로 적용
 - 엔진을 하나의 프레임워크로 묶는 방법과 앱에 넣는 방법: 이 저장소의 `BingsuApp/BrassBowl/` (README·빌드 스크립트)
 - GPL 은 엔진이 든 빙수 앱 전체에 소스 제공을 요구하므로, 엔진이 든 판을 배포할 때는 빙수 소스도 함께 공개해야 합니다.
 

@@ -3,17 +3,17 @@
 작성 2026-11-26. **개발용 목록**입니다 — 어떤 게임으로 무엇을 확인했고 무엇이 안 되는지 한곳에 적습니다.
 사용자에게 보이는 목록은 사이트 쪽(`domino.kim/src/_data/games.json`)에 따로 있습니다. 둘은 목적이 달라 내용이 같지 않아도 됩니다.
 
-게임 파일은 저장소에 넣지 않습니다(권리·용량, PLAN 8장). 원본은 `Games/원본/` 에 두고 `.gitignore` 로 빠집니다.
+게임 파일은 저장소에 넣지 않습니다(권리·용량, PLAN 8장). 원본은 `Games/원본/<게임>/` 에 판별로 두고 `.gitignore` 로 빠집니다. 폴더 지도는 `Games/README.md` 에 있습니다.
 
 ## RPG Maker 계열 (엔진 `BrassBowl`, 울타리 적용)
 
 | 게임 | 엔진·Ruby | 빙수 id | 원본 | 마지막 확인 | 상태 |
 |---|---|---|---|---|---|
-| 포켓몬스터 어나더 레드 | RGSS XP · Essentials 21.1 · Ruby 3.1 | `pokemon-another-red` | `Pokemon Another Red_PWT_250821(.zip)`, `another_red_aio.zip` | 2026-12-01 (시뮬) | 정상. 울타리 막힘 없음. **빌드 61 제보**: 전투 중 `Audio/BGM/○○ not found.` 오류 창 — 그 사본에 곡 파일이 없는데 Deluxe Battle Kit 의 `pbResumeBattleBGM` 이 `FileTest.audio_exist?` 검사를 건너뛴다. 기기에서 못 여는 문제가 아니라(BGM 이름 131개 전부 열림, 대소문자·자모 분리·확장자·track 생략까지 통과) 게임에 파일이 없는 것. 빌드 62 부터 빙수가 소리 쪽 오류만 넘기고 알림을 띄운다 |
-| 포켓몬 Z V2.18 (원본) | 옛 Essentials(v16~18) · Ruby 1.8 | `pokemon-z` | `POKEMON Z V2.18.zip` | 2026-11-26 (시뮬) | 정상. `RubyScriptScan` 이 3.1 → 1.8 로 내려서 돈다 |
-| 포켓몬 Z V2.18 + 한글 패치 | 옛 Essentials(v16~18) + 한글 패치 · **Ruby 3.1** | `pokemon-z` | `POKEMON Z V2.18.zip` + 한글 패치 zip | 2026-11-27 (실기기 제보) | **빌드 54~55 새 게임 시작 시 오류**: `bingsu-sprite-guard.rb:62 SystemStackError` (`prepend` → 게임 `alias` 무한 재귀). 빌드 전 테스트에 **원본과 별도로** 포함하고 **새 게임 시작(맵 진입)**까지 확인해야 한다 |
-| 포켓몬 파티! | Essentials 21.1 + 보드게임 · Ruby 3.1 | `pokemon-party` | `Pokemon Party!_20261125` (옛 판 `_20261028_1`) | 2026-11-26 (시뮬) | 실행·빠른 저장·자동 저장 정상(5분 35초 59.9fps). 같은 와이파이 방 열기는 **미확인** |
-| 포켓몬스터 소원의 별 | RGSS XP | `pokemon-wishing-star` (제목에 `é` 가 있으면 `pokémon-wishing-star`) | `Pokemon Wishing Star` | 2026-11-26 (시뮬·고침 확인) | 빌드 46~54 에서 안 켜졌다 — 울타리가 `open`·`chdir` 을 막아 `windows_fs:1307 Errno::EACCES`. 빌드 55 고침 뒤 정상. 제목을 `Pokémon: Wishing Star` 로 바꿔 기기와 같은 id(`é`)로 재현·검증했다 |
+| 포켓몬스터 어나더 레드 | RGSS XP · Essentials 21.1 · Ruby 3.1 | `pokemon-another-red` | `포켓몬 어나더 레드/PWT_250821(.zip)`, `aio.zip`, `한글 패치/` | 2026-12-01 (시뮬) | 정상. 울타리 막힘 없음. **빌드 61 제보**: 전투 중 `Audio/BGM/○○ not found.` 오류 창 — 그 사본에 곡 파일이 없는데 Deluxe Battle Kit 의 `pbResumeBattleBGM` 이 `FileTest.audio_exist?` 검사를 건너뛴다. 기기에서 못 여는 문제가 아니라(BGM 이름 131개 전부 열림, 대소문자·자모 분리·확장자·track 생략까지 통과) 게임에 파일이 없는 것. 빌드 62 부터 빙수가 소리 쪽 오류만 넘기고 알림을 띄운다 |
+| 포켓몬 Z V2.18 (원본) | 옛 Essentials(v16~18) · Ruby 1.8 | `pokemon-z` | `포켓몬 Z/V2.18.zip` | 2026-11-26 (시뮬) | 정상. `RubyScriptScan` 이 3.1 → 1.8 로 내려서 돈다 |
+| 포켓몬 Z V2.18 + 한글 패치 | 옛 Essentials(v16~18) + 한글 패치 · **Ruby 3.1** | `pokemon-z` | `포켓몬 Z/V2.18.zip` + 한글 패치 zip | 2026-11-27 (실기기 제보) | **빌드 54~55 새 게임 시작 시 오류**: `bingsu-sprite-guard.rb:62 SystemStackError` (`prepend` → 게임 `alias` 무한 재귀). 빌드 전 테스트에 **원본과 별도로** 포함하고 **새 게임 시작(맵 진입)**까지 확인해야 한다 |
+| 포켓몬 파티! | Essentials 21.1 + 보드게임 · Ruby 3.1 | `pokemon-party` | `포켓몬 파티/20261125` (옛 판 `20261028_1`) | 2026-11-26 (시뮬) | 실행·빠른 저장·자동 저장 정상(5분 35초 59.9fps). 같은 와이파이 방 열기는 **미확인** |
+| 포켓몬스터 소원의 별 | RGSS XP | `pokemon-wishing-star` (제목에 `é` 가 있으면 `pokémon-wishing-star`) | `포켓몬 소원의 별/원본` | 2026-11-26 (시뮬·고침 확인) | 빌드 46~54 에서 안 켜졌다 — 울타리가 `open`·`chdir` 을 막아 `windows_fs:1307 Errno::EACCES`. 빌드 55 고침 뒤 정상. 제목을 `Pokémon: Wishing Star` 로 바꿔 기기와 같은 id(`é`)로 재현·검증했다 |
 | Pokémon Xenoverse eX | RGSS XP · Essentials (`GameData::*`) | `xenoverse-ex` | — | 2026-12-02 (기기) | 정상. **번역 기능을 이걸로 확인한다** — 긁어낸 글 13,704줄, 고유명사 3,554개. 영어 게임인데 **이탈리아어 원본 문자열이 데이터에 남아 있다**(`JamLang.present == [en, it]`) — 2단계가 빈도로만 읽을 거리를 고르면 이탈리아어를 읽는다 |
 | Pokémon Xenoverse (1인용) | RGSS XP · Essentials | `xenoverse-single-player` | — | — | 성능 기록만 있다. 번역은 안 돌려 봤다 |
 | 미노와 전설의 빙수 (RGSS 시험 게임) | 직접 만든 RGSS | — | `tools/review-game/rgss-game` | — | 심사용으로 만드는 중 |

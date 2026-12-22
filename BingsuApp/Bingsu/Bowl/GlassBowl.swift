@@ -5,6 +5,12 @@ import CryptoKit
 
 /// 유리그릇: WKWebView 러너. Electron(로컬) 게임과 배달(웹 URL) 게임을 담는다.
 struct GlassBowl: UIViewRepresentable {
+    /// 게임을 일시정지 화면으로 멈춰야 할 때(전화·알람 등으로 소리가 끊김) 보낸다. 게임 화면이 받아 연다
+    static let autoPause = Notification.Name("BingsuBowlAutoPause")
+    /// 이어폰이 빠져 게임 소리만 껐거나 다시 켰을 때. 게임은 계속 돈다. userInfo["off"]: Bool
+    static let soundOffChanged = Notification.Name("BingsuBowlSoundOff")
+    /// 사용자가 화면의 알림을 눌러 소리를 다시 켜 달라고 할 때
+    static let soundOnRequest = Notification.Name("BingsuBowlSoundOn")
     let dish: Dish
     let thermometer: Thermometer
     let freezer: Freezer
@@ -158,7 +164,7 @@ struct GlassBowl: UIViewRepresentable {
             // 포켓로그 자체 터치 패드는 숨기고 빙수 가상 패드 입력을 그 버튼의 리스너로 넣는다
             ucc.addUserScript(WKUserScript(source: BowlScripts.pokerogueBridge, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         }
-        for name in ["freezer", "thermometer", "bowl", "rumble", "sfx", "hardkey"] { ucc.add(context.coordinator, name: name) }
+        for name in ["freezer", "thermometer", "bowl", "rumble", "sfx", "hardkey", "gauge"] { ucc.add(context.coordinator, name: name) }
         if !dish.isRemote { ucc.add(context.coordinator, name: "webstore") }
         if dish.isRemote {
             // 게임 안의 다른 사이트 창(가짜 로그인 등)까지 보도록 하위 프레임에도 넣는다
@@ -168,8 +174,41 @@ struct GlassBowl: UIViewRepresentable {
         // 하드웨어 키보드 키 설정: 바뀐 키만 막고 빙수로 넘긴다 (Spoon/HardKeys.swift)
         ucc.addUserScript(WKUserScript(source: BowlScripts.hardKeyGuard(codes: HardKeys.shared.webCodes(for: dish)),
                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        // 3D 그리기 가속 (일시정지 설정, 기본 끔): 화면 캔버스를 읽어 와 오려 다시 덮는 그리기를 3D 캔버스에서 바로 그리기로 바꾼다
-        ucc.addUserScript(WKUserScript(source: BowlScripts.drawFix(on: DishPrefsStore.shared.prefs(for: dish.id).drawFix == true),
+        // 메모리 계기 (빌드 64): 텍스처·캔버스·비트맵·그림·소리·blob 합계를 10초마다 (BowlScripts+Gauge.swift)
+        ucc.addUserScript(WKUserScript(source: BowlScripts.gauge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        if dish.dataPathApp == "pokemon-resonance", DevEnv["BINGSU_STYLEFLUSH"] != "0" {
+            // 레조넌스 어댑터: 배틀이 끝나면 WebKit 스타일 캐시에 남은 몫(배틀당 40~57MB)을 비운다 (BowlScripts+Gauge.swift).
+            // 디버그 `BINGSU_STYLEFLUSH=0` 이면 넣지 않는다 (효과 비교용)
+            ucc.addUserScript(WKUserScript(source: BowlScripts.resonanceStyleFlush, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
+        if dish.dataPathApp == "pokemon-resonance", BowlScripts.musicHandOn(dish.id), let ph = handler as? PokemonSchemeHandler {
+            // 긴 곡 빙수가 틀기 (빌드 65, 기본 켬): 큰 ogg 배경음악을 웹에서 풀지 않고 빙수가 흘려 튼다 (BowlMusic.swift).
+            // 소리 스크립트(Ogg 폴리필·중복 제거) 뒤에 넣어 가장 바깥에서 돈다
+            let m = BowlMusic(resolve: { ph.resolve($0) })
+            context.coordinator.music = m
+            ucc.addScriptMessageHandler(m, contentWorld: .page, name: "music")
+            ucc.addUserScript(WKUserScript(source: BowlScripts.musicHand, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            NSLog("[Bowl] music hand on")
+        }
+        if dish.dataPathApp == "pokemon-resonance", BowlScripts.sfxReleaseOn(dish.id), let ph = handler as? PokemonSchemeHandler {
+            // 효과음 캐시 비우기 (디버그 시험): 배틀마다 새로 만드는 소리 장치가 끝날 때(dispose) 효과음 캐시를 비우게 한다.
+            // 안 비우면 JIT 가 옛 장치를 잡아 합성 효과음이 배틀당 약 37개(2.8MB)씩 쌓인다. 게임 4.1.0 파일에만 맞는다
+            ph.patches.append(BowlScripts.sfxReleasePatch)
+            NSLog("[Bowl] sfx release on")
+        }
+        if dish.dataPathApp == "pokemon-resonance", BowlScripts.sheetTrimOn(dish.id) {
+            // 기술 효과 그림판 자르기 (디버그 시험): 칠해진 칸만 떼어 쥐고 큰 판은 버린다 (BowlScripts+SheetTrim.swift).
+            // 계기(gauge) 뒤라 잘라 낸 조각을 계기가 그대로 센다
+            ucc.addUserScript(WKUserScript(source: BowlScripts.sheetTrim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            NSLog("[Bowl] sheet trim on")
+        }
+        if BowlScripts.textSplitOn(dish.id) {
+            // 글자 나눠 그리기 (디버그 시험): 캔버스에 새 문자열을 그릴 때마다 남는 몫을 막는다 (BowlScripts+Gauge.swift)
+            ucc.addUserScript(WKUserScript(source: BowlScripts.textSplit, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            NSLog("[Bowl] text split on")
+        }
+        // 3D 그리기 가속 (일시정지 설정, 빌드 65 부터 기본 켬): 화면 캔버스를 읽어 와 오려 다시 덮는 그리기를 3D 캔버스에서 바로 그리기로 바꾼다
+        ucc.addUserScript(WKUserScript(source: BowlScripts.drawFix(on: DishPrefsStore.shared.prefs(for: dish.id).drawFix != false),
                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
         #if DEBUG
         // 디버그 빌드: 멈춤·다시 불러옴·메모리 측정 (Documents/Diag)
@@ -193,6 +232,11 @@ struct GlassBowl: UIViewRepresentable {
                     NSLog("[Bowl] resonance warp \(w)")
                 }
             }
+            // `BINGSU_DRIVE=/절대/경로.js` 면 그 스크립트를 페이지가 다 읽힌 뒤 넣는다 — 오래 자동으로 놀려 메모리 증가를 재는 용도 (시뮬레이터)
+            if let p = DevEnv["BINGSU_DRIVE"], let js = try? String(contentsOfFile: p, encoding: .utf8) {
+                ucc.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+                NSLog("[Bowl] drive script \(js.count) chars")
+            }
         }
         #endif
 
@@ -213,6 +257,24 @@ struct GlassBowl: UIViewRepresentable {
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.allowsBackForwardNavigationGestures = false
         wv.allowsLinkPreview = false
+        #if DEBUG
+        // 디버그: `BINGSU_FAKE_KILL="<초>"` 면 그 초 뒤 웹 프로세스를 죽여 꺼짐 처리(원인 어림·알림)를 본다.
+        // `"<초>,w"` 면 죽이기 1초 전에 메모리 경고를 흉내 낸다 (docs/memory/PLAN.md 1장)
+        if let spec = DevEnv["BINGSU_FAKE_KILL"] {
+            let parts = spec.split(separator: ",")
+            if let sec = parts.first.flatMap({ Double($0) }) {
+                let warn = parts.dropFirst().contains("w")
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, sec - 1)) {
+                    if warn { NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil) }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak wv] in
+                    let sel = NSSelectorFromString("_killWebContentProcess")
+                    if let wv, wv.responds(to: sel) { NSLog("[Bowl] fake kill (warn=\(warn))"); wv.perform(sel) }
+                    else { NSLog("[Bowl] fake kill: not available") }
+                }
+            }
+        }
+        #endif
         wv.isOpaque = false
         wv.backgroundColor = UIColor(red: 0.063, green: 0.094, blue: 0.153, alpha: 1)
         #if DEBUG
@@ -251,6 +313,7 @@ struct GlassBowl: UIViewRepresentable {
             start()
         }
         context.coordinator.webView = wv
+        context.coordinator.music?.webView = wv
         DispatchQueue.main.async { webView = wv }
         return wv
     }
@@ -285,6 +348,7 @@ struct GlassBowl: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeAllScriptMessageHandlers()
+        coordinator.music?.stopAll()
         // **치울 때 소리를 확실히 끈다.** 웹뷰가 어디선가 한 박자 더 붙들려 있으면 페이지는 계속 살아
         // 배경음악이 남는다 (사용자 2026-12-02: 일시정지 › 게임 종료 뒤 다시 들어가면 앞 브금이 남음).
         // 원인은 아직 못 잡았다 — 이건 원인을 고친 게 아니라 소리만 막는 안전장치다.
@@ -379,10 +443,22 @@ struct GlassBowl: UIViewRepresentable {
         private var crashReloadPending = false
         /// 다시 불러온 페이지가 다 뜨면 멈춤 상태를 되돌린다
         private var repauseOnFinish = false
+        /// 앱이 뒤에 있을 때 웹 프로세스가 죽으면 바로 다시 읽지 않고 앞으로 돌아올 때 읽는다
+        private var reloadOnActive = false
         let openedAt = Date()
 
         weak var webView: WKWebView?
         private var observers: [NSObjectProtocol] = []
+        /// 긴 곡 빙수가 틀기 (디버그 시험, BowlMusic.swift)
+        var music: BowlMusic?
+        /// 이어폰이 빠져 소리만 꺼 둔 상태
+        private var soundOff = false
+        private var lastRouteChange = Date.distantPast
+        private var lastGameVolume = BingsuApp.gameVolume
+        private var volumeWatch: NSKeyValueObservation?
+        #if DEBUG
+        private var fakeExternal: Bool?
+        #endif
 
         init(dish: Dish, thermometer: Thermometer, freezer: Freezer) {
             self.dish = dish; self.thermometer = thermometer; self.freezer = freezer
@@ -392,16 +468,41 @@ struct GlassBowl: UIViewRepresentable {
             observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
                 let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
                 let reason = (n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt) ?? 0
-                NSLog("[Bowl] audio interruption \(type == .began ? "began" : "ended") reason=\(reason)")
-                if type == .ended { MainActor.assumeIsolated { BingsuApp.configureAudioSession() }; self?.kickAudio() }
+                let opts = AVAudioSession.InterruptionOptions(rawValue: (n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0)
+                NSLog("[Bowl] audio interruption \(type == .began ? "began" : "ended") reason=\(reason) resume=\(opts.contains(.shouldResume))")
+                if type == .began {
+                    // 전화·알람·Siri 등: iOS 게임처럼 일시정지 화면으로 멈춘다
+                    nc.post(name: GlassBowl.autoPause, object: nil, userInfo: ["why": "interruption"])
+                } else if type == .ended {
+                    MainActor.assumeIsolated { BingsuApp.configureAudioSession() }
+                    // iOS 가 다시 틀어도 된다고 할 때만 소리를 되살린다 (일시정지 중이면 페이지가 알아서 무시)
+                    if opts.contains(.shouldResume) { self?.kickAudio() }
+                }
             })
             observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
                 let reason = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
                 let outs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
                 let s = AVAudioSession.sharedInstance()
                 NSLog("[Bowl] audio route reason=\(reason) out=\(outs) io=\(String(format: "%.1f", s.ioBufferDuration * 1000))ms sr=\(Int(s.sampleRate))")   // 포트 종류만 (기기 이름 없음)
+                // 이어폰이 빠지면 소리가 스피커로 새지 않게 소리만 끈다. 게임은 계속 돌고, 다시 꽂으면 켠다 (사용자 2026-12-20)
+                if let self {
+                    self.lastRouteChange = Date()
+                    if self.externalOutput { self.setSoundOff(false, "device") }
+                    else if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { self.setSoundOff(true, "headphones") }
+                }
                 self?.kickAudio()
             })
+            observers.append(nc.addObserver(forName: GlassBowl.soundOnRequest, object: nil, queue: .main) { [weak self] _ in
+                self?.setSoundOff(false, "tap")
+            })
+            // 기기 음량 올리기 버튼도 "소리 켜기"로 본다. 이어폰과 스피커는 음량이 따로라 경로가 바뀔 때 값이 저절로 달라지므로 그 직후는 뺀다
+            volumeWatch = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.old, .new]) { [weak self] _, c in
+                guard let o = c.oldValue, let n = c.newValue, n > o else { return }
+                DispatchQueue.main.async {
+                    guard let self, Date().timeIntervalSince(self.lastRouteChange) > 1 else { return }
+                    self.setSoundOff(false, "volume button")
+                }
+            }
             observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
                 NSLog("[Bowl] audio media services reset")
                 MainActor.assumeIsolated { BingsuApp.configureAudioSession() }; self?.kickAudio()
@@ -414,14 +515,30 @@ struct GlassBowl: UIViewRepresentable {
                     guard let self else { return }
                     let on = BingsuApp.playInSilent(for: self.dish.id)
                     let vol = BingsuApp.gameVolume
+                    if vol != self.lastGameVolume { self.lastGameVolume = vol; if vol > 0 { self.setSoundOff(false, "game volume") } }
                     let cache = DishPrefsStore.shared.prefs(for: self.dish.id).audioCache != false
                     self.webView?.evaluateJavaScript("window.__bingsuSilentMode && __bingsuSilentMode(\(on)); window.__bingsu && __bingsu.setVolume && __bingsu.setVolume(\(vol));"
                                                      + " window.__bingsuAudioCache && __bingsuAudioCache(\(cache))",
                                                      completionHandler: nil)
                 }
             })
+            // 다른 앱(음악 등)이 소리를 내는 동안은 게임 배경음만 끈다 (Apple 이 게임에 권하는 '보조 소리 끄기' 힌트)
+            observers.append(nc.addObserver(forName: AVAudioSession.silenceSecondaryAudioHintNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.pushDuck()
+            })
             observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.refit()
+                guard let self else { return }
+                if self.reloadOnActive, let wv = self.webView {
+                    self.reloadOnActive = false
+                    NSLog("[Bowl] reloading after background web process termination")
+                    self.onRestart?(.crash)
+                    self.crashReloadPending = true
+                    self.repauseOnFinish = self.paused
+                    wv.reload()
+                    return
+                }
+                self.refit()
+                self.pushDuck()
             })
         }
 
@@ -462,6 +579,86 @@ struct GlassBowl: UIViewRepresentable {
             }
         }
         #endif
+
+        #if DEBUG
+        /// BINGSU_AUDIOTEST=headphones: 이어폰을 뺐다 꽂은 것처럼 알림을 보내고, 게임이 계속 도는지·소리 세 갈래가 꺼졌다 켜지는지 잰다
+        private func testHeadphones() {
+            let js = """
+            const wait = (ms) => new Promise(r => setTimeout(r, ms));
+            if (!window.__ht) {
+              const c = new AudioContext(), an = c.createAnalyser(), o = c.createOscillator();
+              const tap = c.destination; o.connect(tap); tap.connect(an); o.start();
+              const n = 8000, b = new Uint8Array(44 + n * 4), v = new DataView(b.buffer), tag = (p, t) => { for (let i = 0; i < 4; i++) b[p + i] = t.charCodeAt(i); };
+              tag(0, "RIFF"); v.setUint32(4, 36 + n * 4, true); tag(8, "WAVE"); tag(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+              v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); tag(36, "data"); v.setUint32(40, n * 4, true);
+              for (let i = 0; i < n * 4; i++) b[44 + i] = 128 + 20 * Math.sin(i / 3);
+              const a = new Audio(URL.createObjectURL(new Blob([b], { type: "audio/wav" }))); a.loop = true; await a.play().catch(() => {});
+              const own = new Audio(a.src); own.loop = true; own.muted = true; await own.play().catch(() => {});
+              window.__ht = { c, an, a, own };
+            }
+            const h = window.__ht, real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "muted");
+            let frames = 0, go = true; const f = () => { frames++; if (go) requestAnimationFrame(f); }; requestAnimationFrame(f);
+            const t0 = h.c.currentTime, a0 = h.a.currentTime; await wait(1000); go = false;
+            const d = new Float32Array(h.an.fftSize); h.an.getFloatTimeDomainData(d);
+            let silent = null; try { const q = document.createElement("audio"); silent = h.a.matches ? h.a.matches(":muted") : null; } catch (e) {}
+            let ownMuted = null; try { ownMuted = h.own.matches(":muted"); } catch (e) {}
+            return "webaudio peak=" + Math.max(...d.map(Math.abs)).toFixed(3) + " clock+" + (h.c.currentTime - t0).toFixed(1)
+              + " audio muted=" + silent + " gameSees=" + h.a.muted + " playing=" + !h.a.paused + " ownMuted=" + ownMuted + " frames=" + frames;
+            """
+            func probe(_ label: String, then next: @escaping () -> Void) {
+                webView?.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { r in
+                    NSLog("[Bowl] audiotest headphones \(label): \((try? r.get()).map { "\($0)" } ?? "error \(r)")"); next()
+                }
+            }
+            func route(_ external: Bool, _ reason: AVAudioSession.RouteChangeReason) {
+                fakeExternal = external
+                NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: [AVAudioSessionRouteChangeReasonKey: reason.rawValue])
+            }
+            probe("before") {
+                route(false, .oldDeviceUnavailable)
+                probe("unplugged") {
+                    route(true, .newDeviceAvailable)
+                    probe("replugged") {
+                        route(false, .oldDeviceUnavailable)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                            NotificationCenter.default.post(name: GlassBowl.soundOnRequest, object: nil)
+                            probe("tapped") {}
+                        }
+                    }
+                }
+            }
+        }
+        #endif
+
+        /// 보조 소리 끄기 힌트를 페이지에 알린다. "무음 모드에서도 소리 재생"(다른 앱 소리를 멈추는 쪽)일 때는 끄지 않는다
+        func pushDuck() {
+            let hint = AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint
+            let duck = MainActor.assumeIsolated { hint && !BingsuApp.playInSilent(for: dish.id) }
+            webView?.evaluateJavaScript("window.__bingsu && __bingsu.setDuck && __bingsu.setDuck(\(duck))", completionHandler: nil)
+        }
+
+        /// 이어폰·블루투스처럼 혼자 듣는 쪽이나 바깥 기기로 소리가 나가고 있는가
+        private var externalOutput: Bool {
+            #if DEBUG
+            if let fakeExternal { return fakeExternal }
+            #endif
+            let outs = AVAudioSession.sharedInstance().currentRoute.outputs
+            return outs.contains { $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver }
+        }
+
+        /// 게임은 그대로 두고 소리만 끄거나 켠다
+        private func setSoundOff(_ off: Bool, _ why: String) {
+            guard soundOff != off else { return }
+            soundOff = off
+            NSLog("[Bowl] sound \(off ? "off" : "on") (\(why))")
+            pushMuted()
+            NotificationCenter.default.post(name: BowlMusic.muteNote, object: nil, userInfo: ["muted": off])
+            NotificationCenter.default.post(name: GlassBowl.soundOffChanged, object: nil, userInfo: ["off": off])
+        }
+
+        private func pushMuted() {
+            webView?.evaluateJavaScript("window.__bingsu && __bingsu.setMuted && __bingsu.setMuted(\(soundOff))", completionHandler: nil)
+        }
 
         private func kickAudio() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -520,6 +717,9 @@ struct GlassBowl: UIViewRepresentable {
                       let ms = (d["duration"] as? NSNumber)?.doubleValue, ms.isFinite,
                       let strong = (d["strong"] as? NSNumber)?.floatValue, strong.isFinite,
                       let weak = (d["weak"] as? NSNumber)?.floatValue, weak.isFinite else { return }
+                #if DEBUG
+                NSLog("[Bowl] rumble \(Int(ms))ms strong=\(strong)")
+                #endif
                 Task { @MainActor in
                     Rumble.shared.play(strong: min(max(strong, 0), 1), weak: min(max(weak, 0), 1), duration: min(max(ms, 0), 5000) / 1000)
                 }
@@ -554,6 +754,14 @@ struct GlassBowl: UIViewRepresentable {
                     let audio = Thermometer.AudioStat(d["audio"])
                     Task { @MainActor in self.thermometer.ingest(fps: fps, p95: p95, stutters: st, audio: audio) }
                 }
+            case "gauge":
+                // 메모리 계기 (빌드 64): 게임이 보낸 값이라 Gauge 가 범위를 검증한다
+                if let g = Thermometer.Gauge(message.body) {
+                    Task { @MainActor in self.thermometer.ingestGauge(g) }
+                    #if DEBUG
+                    diag?.write("gauge " + g.line)
+                    #endif
+                }
             case "bowl":
                 if let d = message.body as? [String: Any] {
                     // 게임이 보낸 문자열이라 길이를 자르고, 릴리스에서는 빙수 스크립트가 보내는 사건 이름만 남긴다
@@ -579,6 +787,43 @@ struct GlassBowl: UIViewRepresentable {
                     let ev = d["event"] as? String ?? ""
                     NSLog("[Bowl] %@", Self.bowlEvents.contains(ev) ? ev : "other")
                     #endif
+                    // 디버그: 소리·수명 시험 (BINGSU_AUDIOTEST=interrupt|headphones|duck). 실제 알림 대신 같은 이름의 알림을 보낸다
+                    if (d["event"] as? String) == "ready", let t = DevEnv["BINGSU_AUDIOTEST"] {
+                        let nc = NotificationCenter.default
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                            NSLog("[Bowl] audiotest \(t)")
+                            switch t {
+                            case "interrupt":
+                                nc.post(name: AVAudioSession.interruptionNotification, object: nil,
+                                        userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+                            #if DEBUG
+                            case "headphones":
+                                self?.testHeadphones()
+                            #endif
+                            case "duck":
+                                // 10초짜리 되풀이 소리(배경음 모양)와 1초 소리(효과음 모양)를 틀고 줄이기를 켠다
+                                let js = """
+                                const c = new AudioContext(); const mk = (sec) => { const b = c.createBuffer(1, c.sampleRate * sec, c.sampleRate);
+                                  const d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.sin(i / 20) * 0.01; return b; };
+                                const m = c.createBufferSource(); m.buffer = mk(10); m.loop = true; m.connect(c.destination); m.start();
+                                const e = c.createBufferSource(); e.buffer = mk(1); e.connect(c.destination); e.start();
+                                __bingsu.setDuck(true);
+                                await new Promise(r => setTimeout(r, 800));
+                                const g = m.__bDuck ? m.__bDuck.gain.value.toFixed(2) : "none";
+                                __bingsu.setDuck(false);
+                                await new Promise(r => setTimeout(r, 800));
+                                const g2 = m.__bDuck ? m.__bDuck.gain.value.toFixed(2) : "none";
+                                return "music=" + g + "->" + g2 + " sfx=" + (e.__bDuck ? "ducked" : "direct");
+                                """
+                                self?.webView?.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { r in
+                                    NSLog("[Bowl] audiotest duck \((try? r.get()).map { "\($0)" } ?? "error \(r)")")
+                                }
+                            case "vibrate":
+                                self?.webView?.evaluateJavaScript("navigator.vibrate([120, 80, 200])", completionHandler: nil)
+                            default: break
+                            }
+                        }
+                    }
                     // 디버그 자가 테스트: 냉동실 경로 검증 (BINGSU_SELFTEST=1)
                     if (d["event"] as? String) == "ready", DevEnv["BINGSU_SELFTEST"] == "1" {
                         // 덮어쓰기 전에 복원 결과를 먼저 남긴다: 접두사 키 개수와 직전 실행이 남긴 자가 테스트 값
@@ -806,6 +1051,15 @@ struct GlassBowl: UIViewRepresentable {
         /// 웹 콘텐츠 프로세스가 죽음: 대개 iOS 가 메모리 부족으로 정리한 것(게임 중 갑자기 처음 화면으로 돌아가는 원인).
         /// 앱에서 막을 수는 없고, 기록을 남기고 안내한 뒤 다시 불러온다. 죽은 뒤라 마지막 저장 이후(로컬 게임은 최대 5초)는 잃는다.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            // 앱이 뒤에 있을 때 다시 읽으면 뒤에서 메모리를 또 써 다시 정리되기 쉽다. 앞으로 돌아올 때 읽는다
+            if UIApplication.shared.applicationState == .background {
+                NSLog("[Bowl] web content process terminated in background — reload on return")
+                #if DEBUG
+                diag?.write("WEB PROCESS KILLED in background (reload on return)")
+                #endif
+                reloadOnActive = true
+                return
+            }
             NSLog("[Bowl] web content process terminated (memory?) — reloading")
             #if DEBUG
             diag?.write("WEB PROCESS KILLED (reload)")
@@ -821,6 +1075,10 @@ struct GlassBowl: UIViewRepresentable {
             webView.evaluateJavaScript(String(format: "window.__bingsuStraw&&__bingsuStraw.setScale(%.4f)", strawScale), completionHandler: nil)
         }
 
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            if soundOff { pushMuted() }   // 페이지를 새로 읽어도 소리는 꺼진 채로
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             #if DEBUG
             diag?.write("page loaded")
@@ -830,6 +1088,8 @@ struct GlassBowl: UIViewRepresentable {
             // 패드 보임은 기본값이 "보임"이라, 숨긴 채로 열거나 게임이 스스로 새로고침하면 탭이 계속 막힌다 (빌드 56)
             webView.evaluateJavaScript("window.__bingsuPadTouch && __bingsuPadTouch(\(padShown))", completionHandler: nil)
             if dish.isRedBean { MainActor.assumeIsolated { pushStrawScale(webView) } }
+            pushDuck()
+            if soundOff { pushMuted() }
             guard repauseOnFinish else { return }
             repauseOnFinish = false
             if paused { webView.evaluateJavaScript("window.__bingsu && __bingsu.pause()", completionHandler: nil) }

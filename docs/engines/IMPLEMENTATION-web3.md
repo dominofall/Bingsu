@@ -82,7 +82,7 @@
 - `nwjs-plain`·`nwjs-packaged` 가 가져오기 → 실행 → 저장 → 다시 켜서 이어하기. `electron-preload-sandbox` 가 확인 줄 전부 OK. `compat-missing` 이 멈추지 않고 목록 4종이 성능 아래에 보임.
 - 보정 파일 하나(시험용 게임용)가 `orientation`·`fpsCap`·`keyStrip` 을 바꾸고, 사용자 설정이 그것보다 우선함.
 - 화질 보통·낮음에서 `heat-lab` 의 `devicePixelRatio`·캔버스 크기가 명세대로, 가짜 발열 fair 1분 → 한 단계 내림, nominal 3분 → 되돌림, 기록에 상태별 시간.
-- 회귀 없음: 레조넌스·포켓로그·MV·MZ 시험 게임(`Games/mvmz-test`)·운빨던전·VX 시험 게임이 타이틀까지, 자가 테스트 전부 통과. iPhone 17 Pro 와 iPad Pro 13 두 시뮬레이터 모두. (iPhone Duo 시뮬레이터는 Duo 세션이 쓰므로 쓰지 않는다.)
+- 회귀 없음: 레조넌스·포켓로그·MV·MZ 시험 게임(`Games/시험/mvmz-test`)·운빨던전·VX 시험 게임이 타이틀까지, 자가 테스트 전부 통과. iPhone 17 Pro 와 iPad Pro 13 두 시뮬레이터 모두. (iPhone Duo 시뮬레이터는 Duo 세션이 쓰므로 쓰지 않는다.)
 - Release 컴파일 통과. 빌드 번호는 올리지 않는다(올리기·아카이브는 합친 뒤 메인 세션).
 
 ## 구현 기록

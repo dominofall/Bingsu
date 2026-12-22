@@ -106,7 +106,7 @@ PLAN.md 로드맵 Phase 3 에 "VX/VX Ace" 항목을 `[x]` 로 추가하고 요�
 
 ## 13. 확인 결과 (2026-11-01, 시뮬레이터)
 
-테스트 게임은 vgperson 이 영어로 옮겨 무료 배포하는 두 작품(`Games/vx-test/` 아래에만 둠, research.md §4.3). RTP 는 공식 `RPGVXAce_RTP.zip` 안의 설치 파일을 PC 도구(innoextract)로 풀어 폴더째 zip 으로 묶어 넣었다.
+테스트 게임은 vgperson 이 영어로 옮겨 무료 배포하는 두 작품(`Games/시험/vx-test/` 아래에만 둠, research.md §4.3). RTP 는 공식 `RPGVXAce_RTP.zip` 안의 설치 파일을 PC 도구(innoextract)로 풀어 폴더째 zip 으로 묶어 넣었다.
 
 | 항목 | 결과 |
 |---|---|

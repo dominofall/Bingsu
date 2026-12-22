@@ -64,6 +64,11 @@ struct PerfSession: Codable, Equatable, Identifiable {
     var thermalSeconds: [Int]?
     /// 발열로 자동으로 한 단계 내린 횟수 (빌드 53, 예전 파일엔 없음)
     var heatSteps: Int?
+    /// 메모리 계기 합의 최고값 (MB, 빌드 64, 예전 파일·계기 없는 게임은 nil)
+    var gaugePeakMB: Double?
+    /// 3D 그리기 가속 맞음·어긋남 (빌드 65, 한 번도 안 걸렸으면 nil)
+    var drawFixHit: Int?
+    var drawFixMiss: Int?
 
     /// fair 이상에서 보낸 시간(초)
     var warmSeconds: Int? { thermalSeconds.map { $0.dropFirst().reduce(0, +) } }
@@ -108,8 +113,20 @@ struct PerfRestart: Codable, Equatable, Identifiable {
     var device: String
     var os: String
     var app: String
+    /// 꺼진 이유 어림 (빌드 64 부터. 그 전 기록은 nil = 예전처럼 "메모리 부족 추정"으로 본다)
+    var cause: RestartCause?
+    /// 직전 60초 안에 앱이 받은 메모리 경고 수 (빌드 64 부터)
+    var warnings: Int?
+    /// 꺼지기 전 마지막 메모리 계기 합 (MB, 빌드 64 부터)
+    var gaugeMB: Double?
 
     var id: Date { at }
+
+    /// 진단 화면에 쓰는 이름: 게임이 스스로 새로고침했거나, 꺼진 이유 어림
+    var label: String {
+        if kind == .gameReload { return "게임 새로고침" }
+        return (cause ?? .memory).label
+    }
 }
 
 /// 게임 하나의 성능 기록 파일 (`Documents/Perf/<dish id>.json`)
@@ -274,6 +291,8 @@ final class PerfRecorder: ObservableObject {
     private var lastIngest: Date?
     private var heatSteps = 0
     private var memoryPeak = 0.0
+    private var gaugePeak: Double?
+    private var fixHit = 0, fixMiss = 0
     private var lastSaved = Date()
 
     // 벤치마크: 첫 샘플부터 20초
@@ -315,13 +334,22 @@ final class PerfRecorder: ObservableObject {
     }
 
     /// 게임이 처음부터 다시 떴다: 지금까지의 세션을 저장하고 재시작 한 줄을 남긴다
-    func noteRestart(_ kind: PerfRestart.Kind, memoryMB: Double, thermal: ProcessInfo.ThermalState, background: Bool) {
+    func noteRestart(_ kind: PerfRestart.Kind, memoryMB: Double, thermal: ProcessInfo.ThermalState, background: Bool,
+                     cause: RestartCause? = nil, warnings: Int? = nil, gaugeMB: Double? = nil) {
         save()
         let x = PerfRestart(at: Date(), kind: kind, afterSeconds: Date().timeIntervalSince(start).rounded(), memoryMB: memoryMB.rounded(),
                             thermal: thermal.rawValue, background: background, quality: quality,
-                            device: PerfLogStore.deviceModel, os: PerfLogStore.osVersion, app: PerfLogStore.appVersion)
+                            device: PerfLogStore.deviceModel, os: PerfLogStore.osVersion, app: PerfLogStore.appVersion,
+                            cause: cause, warnings: warnings, gaugeMB: gaugeMB.map { $0.rounded() })
         PerfLogStore.shared.addRestart(x, id: dishID, title: title)
-        NSLog("[Bowl] restart \(kind.rawValue) after=\(Int(x.afterSeconds))s mem=\(Int(x.memoryMB))MB thermal=\(x.thermal) bg=\(background)")
+        NSLog("[Bowl] restart \(kind.rawValue) cause=\(cause?.rawValue ?? "-") warnings=\(warnings ?? 0) gauge=\(gaugeMB.map { String(Int($0)) } ?? "-")MB after=\(Int(x.afterSeconds))s mem=\(Int(x.memoryMB))MB thermal=\(x.thermal) bg=\(background)")
+    }
+
+    /// 메모리 계기 값 (10초마다)
+    /// 3D 그리기 가속 누계는 페이지가 다시 뜨면 0 부터라 가장 큰 값을 남긴다
+    func ingestGauge(totalMB: Double, fixHit: Int = 0, fixMiss: Int = 0) {
+        gaugePeak = max(gaugePeak ?? 0, totalMB)
+        self.fixHit = max(self.fixHit, fixHit); self.fixMiss = max(self.fixMiss, fixMiss)
     }
 
     func thermalChanged(_ t: ProcessInfo.ThermalState) { thermalMax = max(thermalMax, t.rawValue) }
@@ -340,6 +368,8 @@ final class PerfRecorder: ObservableObject {
                             memoryPeakMB: memoryPeak.rounded(), device: PerfLogStore.deviceModel, os: PerfLogStore.osVersion,
                             app: PerfLogStore.appVersion, quality: quality, samples: count, fpsCap: lowestCap,
                             thermalSeconds: thermalSecs.map { Int($0.rounded()) }, heatSteps: heatSteps,
+                            gaugePeakMB: gaugePeak?.rounded(),
+                            drawFixHit: fixHit + fixMiss > 0 ? fixHit : nil, drawFixMiss: fixHit + fixMiss > 0 ? fixMiss : nil,
                             postureSeconds: postureSeconds.isEmpty ? nil : postureSeconds.mapValues { $0.rounded() })
         PerfLogStore.shared.upsert(s, id: dishID, title: title)
         NSLog("[Bowl] perf saved \(dishID) sessions=\(PerfLogStore.shared.record(for: dishID)?.sessions.count ?? 0) play=\(Int(played))s avg=\(String(format: "%.1f", s.avgFps))fps samples=\(count)")

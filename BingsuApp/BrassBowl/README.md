@@ -9,10 +9,16 @@ RPG Maker XP 게임은 [mkxp-z-apple-mobile](https://github.com/mateo-m/mkxp-z-a
 
 ## 만드는 순서
 
-엔진 소스는 저장소 밖 `~/Dev/vendor/mkxp-z-apple-mobile` (다른 곳이면 `MKXP_SRC=`)에 둔다. 빙수에 넣은 판은 태그 v9, 커밋 `68efcd3` 이고 소스는 고치지 않는다.
+엔진 소스는 저장소 밖 `~/Dev/vendor/mkxp-z-apple-mobile` (다른 곳이면 `MKXP_SRC=`)에 둔다. 빙수에 넣은 판은 태그 v9, 커밋 `68efcd3` 에 `patches/` 의 패치를 적용한 것이다. 엔진 C++ 소스는 고치지 않고, 게임에 먼저 불러오는 스크립트 `win32_wrap.rb` 하나만 고친다.
 
 ```bash
 git clone https://github.com/mateo-m/mkxp-z-apple-mobile ~/Dev/vendor/mkxp-z-apple-mobile && git -C ~/Dev/vendor/mkxp-z-apple-mobile checkout 68efcd3
+```
+
+받은 뒤 빙수 저장소 맨 위 폴더에서 패치를 적용한다. 빠뜨려도 빌드는 되지만, 닫힌 포트에 접속할 때 성공으로 처리되던 문제가 남는다(빌드 67 에서 고침).
+
+```bash
+git -C ~/Dev/vendor/mkxp-z-apple-mobile apply "$PWD/BingsuApp/BrassBowl/patches/0001-win32-wrap-connect-so-error.patch"
 ```
 
 포크는 하위 모듈(hmode7·openal-soft·sdl2 등)을 쓴다. 하위 모듈 주소가 `git@github.com:` 이라 GitHub SSH 키가 없으면 https 로 바꿔 받는다.

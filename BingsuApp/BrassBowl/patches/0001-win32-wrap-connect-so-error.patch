@@ -1,0 +1,53 @@
+mkxp-z-apple-mobile v9 (68efcd3) 의 scripts/preload/win32_wrap.rb 를 빙수가 고친 것 (2026-12-18).
+Modified by the Bingsu project: after a non-blocking connect(), read SO_ERROR for the real result,
+so a refused port is reported as an error instead of success.
+
+diff --git a/scripts/preload/win32_wrap.rb b/scripts/preload/win32_wrap.rb
+index 9cec4cc..1cf0624 100644
+--- a/scripts/preload/win32_wrap.rb
++++ b/scripts/preload/win32_wrap.rb
+@@ -1265,6 +1265,9 @@ module Win32API_Impl
+                    :connect => ::Socket.instance_method(:connect_nonblock),
+                    :pack => ::Socket.method(:pack_sockaddr_in),
+                    :recv => ::Socket.instance_method(:recv),
++                   :getsockopt => ::Socket.instance_method(:getsockopt),
++                   :sol_socket => ::Socket::SOL_SOCKET,
++                   :so_error => ::Socket::SO_ERROR,
+                    :write => ::IO.instance_method(:write),
+                    :close => ::IO.instance_method(:close),
+                    :closed => ::IO.instance_method(:closed?),
+@@ -1378,15 +1381,30 @@ module Win32API_Impl
+           NATIVE[:close].bind(io).call
+           return nil
+         end
+-        begin
+-          NATIVE[:connect].bind(io).call(address)
+-        rescue Errno::EISCONN
+-          # Already connected. Winsock calls that success.
++        # A refused connection also makes the socket writable, and a
++        # second connect() on it reports success here. SO_ERROR holds
++        # the real outcome of the handshake, so ask it instead.
++        code = pending_error(io)
++        if code != 0
++          NATIVE[:close].bind(io).call
++          raise SystemCallError.new('connect', code)
+         end
++      rescue SystemCallError
++        NATIVE[:close].bind(io).call unless NATIVE[:closed].bind(io).call
++        raise
+       end
+       io
+     end
+ 
++    # SO_ERROR as an Integer. Ruby 1.8 returns the packed int, later
++    # Rubies a Socket::Option. The level and option numbers were
++    # captured with NATIVE because games that reopen `Socket` replace
++    # those constants with the Winsock values.
++    def self.pending_error(io)
++      option = NATIVE[:getsockopt].bind(io).call(NATIVE[:sol_socket], NATIVE[:so_error])
++      option.respond_to?(:int) ? option.int : option.unpack('i')[0].to_i
++    end
++
+     def self.send_on(handle, data, length)
+       io = io_for(handle)
+       return fail_with(Errno::ENOTCONN::Errno) if io.nil?

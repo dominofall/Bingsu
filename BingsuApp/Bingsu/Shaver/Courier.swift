@@ -460,8 +460,68 @@ extension Courier: URLSessionDownloadDelegate {
     }
 }
 
+/// 앱 아이콘을 길게 누르면 뜨는 바로가기: 최근에 연 게임 세 개. 고르면 그 게임을 바로 연다
+enum QuickActions {
+    static let opened = Notification.Name("BingsuQuickActionOpened")
+    static let type = "com.minwoo.bingsu.play"
+    private static let key = "quickActions.recent"
+    /// 앱이 꺼져 있을 때 고른 것은 화면이 뜰 때까지 여기 둔다
+    @MainActor private static var pending: String?
+
+    @MainActor static func remember(id: String, title: String) {
+        var list = (UserDefaults.standard.array(forKey: key) as? [[String: String]]) ?? []
+        list.removeAll { $0["id"] == id }
+        list.insert(["id": id, "title": title], at: 0)
+        list = Array(list.prefix(3))
+        UserDefaults.standard.set(list, forKey: key)
+        refresh(list)
+    }
+
+    /// 지워진 게임은 바로가기에서 뺀다
+    @MainActor static func keep(ids: Set<String>) {
+        let list = ((UserDefaults.standard.array(forKey: key) as? [[String: String]]) ?? []).filter { ids.contains($0["id"] ?? "") }
+        UserDefaults.standard.set(list, forKey: key)
+        refresh(list)
+    }
+
+    @MainActor private static func refresh(_ list: [[String: String]]) {
+        UIApplication.shared.shortcutItems = list.compactMap { e in
+            guard let id = e["id"], let title = e["title"] else { return nil }
+            return UIApplicationShortcutItem(type: type, localizedTitle: title, localizedSubtitle: nil,
+                                             icon: UIApplicationShortcutIcon(systemImageName: "gamecontroller"), userInfo: ["id": id as NSString])
+        }
+    }
+
+    @MainActor static func handle(_ item: UIApplicationShortcutItem) -> Bool {
+        guard item.type == type, let id = item.userInfo?["id"] as? String else { return false }
+        NSLog("[QuickAction] open")
+        pending = id
+        NotificationCenter.default.post(name: opened, object: nil)
+        return true
+    }
+
+    @MainActor static func take() -> String? { defer { pending = nil }; return pending }
+}
+
+/// 바로가기는 장면(scene) 쪽으로 온다: 꺼져 있을 때는 연결 옵션으로, 켜져 있을 때는 performActionFor 로
+final class BingsuSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        if let item = options.shortcutItem { MainActor.assumeIsolated { _ = QuickActions.handle(item) } }
+    }
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(MainActor.assumeIsolated { QuickActions.handle(shortcutItem) })
+    }
+}
+
 /// 백그라운드 세션 이벤트를 받으려면 UIApplicationDelegate 가 필요하다
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        config.delegateClass = BingsuSceneDelegate.self
+        return config
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         _ = Courier.shared // 같은 identifier 로 세션을 다시 만들어 앱이 꺼진 사이의 결과를 받는다
         return true

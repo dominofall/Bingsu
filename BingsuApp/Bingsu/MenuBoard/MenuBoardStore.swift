@@ -8,6 +8,8 @@ final class MenuBoardStore: ObservableObject {
     @Published private(set) var dishes: [Dish] = []
     /// "다음으로 열기"·공유 시트로 받은 파일. 앱이 막 켜지는 중이어도 게임 목록이 뜬 뒤 가져오기를 시작한다.
     @Published var pendingImport: URL?
+    /// 앱 아이콘 바로가기로 고른 게임 id (QuickActions)
+    @Published var pendingOpen: String?
 
     /// 게임 파일 폴더. Files 앱에 노출되지 않는 Application Support 에 둔다.
     /// Documents 에 두면 파일 공유로 "나의 iPad › 빙수" 에 수만 개 파일이 노출되고, iPadOS 파일 선택기가 그 폴더를 색인하다 멈춘다

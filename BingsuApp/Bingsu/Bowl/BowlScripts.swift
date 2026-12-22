@@ -94,13 +94,26 @@ enum BowlScripts {
           // 밀리초에 찍혔다(2026-12-02 레조넌스). 그래서 일시정지에도 게임 종료에도 브금이 남았다.
           //
           // 게임과 싸우지 않고 **우리 볼륨 노드를 0 으로 내린다.** 게임은 이 노드를 모르므로 되살릴 수 없다
-          const applyGain = () => {
-            const v = PAUSED ? 0 : VOLUME;
+          // fade: 멈춤 · 재개는 30ms 에 걸쳐 줄이고 키운다 — 한 번에 0 으로 떨어뜨리면 "틱" 깨진다 (2026-12-07 실기기)
+          const FADE = 0.03;
+          // 소리만 끔(이어폰이 빠졌을 때, 네이티브가 setMuted 를 부름): 게임과 소리는 계속 돌고 음량만 0
+          let MUTED = false;
+          const applyGain = (fade) => {
+            const v = PAUSED || MUTED ? 0 : VOLUME;
             for (const c of contexts) {
               const g = masters.get(c); if (!g) continue;
-              try { g.gain.setValueAtTime(v, c.currentTime); } catch (e) { g.gain.value = v; }
+              try {
+                const t = c.currentTime, p = g.gain;
+                if (fade) {
+                  // 돌고 있으면 지금 값에서, 재워져 있었으면(재개) 0 에서 시작해 키운다 — 시계는 깨어난 뒤에 간다
+                  if (c.state === "running") { if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t); else { p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); } }
+                  else { p.cancelScheduledValues(t); p.setValueAtTime(0, t); }
+                  p.linearRampToValueAtTime(v, t + FADE);
+                } else { p.cancelScheduledValues(t); p.setValueAtTime(v, t); }
+              } catch (e) { g.gain.value = v; }
             }
           };
+          let suspendTimer = 0;
           const setVolume = (v) => {
             const n = Number(v); VOLUME = Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
             applyGain();
@@ -138,7 +151,7 @@ enum BowlScripts {
               const c = Reflect.construct(t, args); contexts.add(c);
               try {
                 const real = c.destination, g = c.createGain();
-                g.gain.value = PAUSED ? 0 : VOLUME; g.connect(real); masters.set(c, g);
+                g.gain.value = PAUSED || MUTED ? 0 : VOLUME; g.connect(real); masters.set(c, g);
                 // 채널 수 등 destination 고유 값을 읽는 게임을 위해 진짜 것을 비춰 준다
                 for (const k of ["maxChannelCount"]) { try { Object.defineProperty(g, k, { get: () => real[k] }); } catch (e) {} }
                 Object.defineProperty(c, "destination", { configurable: true, get: () => g });
@@ -164,6 +177,87 @@ enum BowlScripts {
               return r;
             };
           }
+          // 다른 앱 음악이 나오는 동안 게임 배경음만 줄인다(네이티브가 iOS 의 '보조 소리 끄기' 힌트를 보고 setDuck 을 부름).
+          // 배경음은 길게 되풀이되는 소리(loop, 8초 이상)로 본다: 그 소리만 작은 음량 노드를 거쳐 게임이 이은 곳에 닿게 한다.
+          // <audio> 는 loop 인 것만 muted 로
+          let DUCK = false;
+          const duckGains = new Set(), playEls = new Set();
+          // <audio>·<video> 의 muted 는 게임이 정한 값(__bMuted)을 따로 기억하고, 소리만 끔·배경음 끔을 더해 실제 값을 정한다.
+          // 게임에는 자기가 정한 값만 보인다
+          const mutedDesc = window.HTMLMediaElement && Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "muted");
+          const applyMuted = (el) => {
+            if (!mutedDesc || !mutedDesc.set || el.__bKeep) return;
+            if (el.__bMuted === undefined) el.__bMuted = mutedDesc.get.call(el);
+            const v = el.__bMuted || MUTED || (DUCK && el.loop);
+            if (mutedDesc.get.call(el) !== v) mutedDesc.set.call(el, v);
+          };
+          const trackEl = (el) => { if (el.__bKeep) return; playEls.add(el); applyMuted(el); };
+          if (mutedDesc && mutedDesc.set) try {
+            Object.defineProperty(HTMLMediaElement.prototype, "muted", {
+              configurable: true, enumerable: mutedDesc.enumerable,
+              get() { return this.__bMuted === undefined ? mutedDesc.get.call(this) : this.__bMuted; },
+              set(v) { this.__bMuted = !!v; if (this.__bKeep) mutedDesc.set.call(this, !!v); else applyMuted(this); },
+            });
+            // autoplay 처럼 play() 를 안 거치는 것 (미디어 이벤트는 올라오지 않지만 잡기 단계로는 온다)
+            document.addEventListener("play", (e) => { if (e.target instanceof HTMLMediaElement) trackEl(e.target); }, true);
+          } catch (e) {}
+          try {
+            const SP = window.AudioBufferSourceNode && AudioBufferSourceNode.prototype;
+            if (SP && SP.connect && SP.start) {
+              const oConnect = SP.connect, oDisconnect = SP.disconnect, oStart = SP.start;
+              SP.connect = function (dest, ...rest) {
+                (this.__bTargets || (this.__bTargets = [])).push([dest, rest]);
+                if (this.__bDuck) { this.__bDuck.connect(dest, ...rest); return dest; }
+                return oConnect.call(this, dest, ...rest);
+              };
+              SP.disconnect = function (...args) {
+                if (this.__bDuck && args.length) { try { return this.__bDuck.disconnect(...args); } catch (e) { return; } }
+                return oDisconnect.apply(this, args);
+              };
+              SP.start = function (...args) {
+                try {
+                  if (!this.__bDuck && this.loop && this.buffer && this.buffer.duration >= 8 && this.__bTargets && this.__bTargets.length) {
+                    const g = this.context.createGain();
+                    g.gain.value = DUCK ? 0 : 1;
+                    oDisconnect.call(this);
+                    oConnect.call(this, g);
+                    for (const [d, r] of this.__bTargets) g.connect(d, ...r);
+                    this.__bDuck = g; duckGains.add(g);
+                    this.addEventListener("ended", () => duckGains.delete(g));
+                  }
+                } catch (e) { post("bowl", { event: "audio", msg: "duck route failed " + e }); }
+                return oStart.apply(this, args);
+              };
+            }
+            const MP = window.HTMLMediaElement && HTMLMediaElement.prototype;
+            if (MP && MP.play) {
+              const oPlay = MP.play;
+              MP.play = function (...args) {
+                if (!this.__bTracked) {
+                  this.__bTracked = true;
+                  for (const n of ["pause", "ended", "error"]) this.addEventListener(n, () => playEls.delete(this));
+                }
+                trackEl(this);
+                return oPlay.apply(this, args);
+              };
+            }
+          } catch (e) {}
+          const setDuck = (on) => {
+            const v = !!on; if (v === DUCK) return; DUCK = v;
+            for (const g of duckGains) {
+              try { const t = g.context.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(v ? 0 : 1, t + 0.4); }
+              catch (e) { g.gain.value = v ? 0 : 1; }
+            }
+            for (const el of playEls) { try { applyMuted(el); } catch (e) {} }
+            post("bowl", { event: "audio", msg: "duck " + (v ? "on" : "off") + " music=" + duckGains.size + "+" + playEls.size });
+          };
+          const setMuted = (on) => {
+            const v = !!on; if (v === MUTED) return; MUTED = v;
+            applyGain(true);
+            for (const el of document.querySelectorAll("audio,video")) if (!el.paused) trackEl(el);
+            for (const el of playEls) { try { applyMuted(el); } catch (e) {} }
+            post("bowl", { event: "audio", msg: "sound " + (v ? "off" : "on") + " contexts=" + contexts.size + " media=" + playEls.size });
+          };
           const audioStat = () => {
             for (const c of contexts) {
               return { sr: c.sampleRate, state: String(c.state), lat: Number(c.baseLatency) || 0, t: c.currentTime,
@@ -209,13 +303,16 @@ enum BowlScripts {
           const pause = () => {
             if (PAUSED) return; PAUSED = true;
             post("bowl", { event: "audio", msg: "pause " + contexts.size + "개" });
-            applyGain();   // 이것이 실제로 소리를 끈다
-            for (const c of contexts) { try { if (c.state === "running") c.suspend(); } catch (e) {} }
+            applyGain(true);   // 이것이 실제로 소리를 끈다 (30ms 에 걸쳐)
+            // 다 줄어든 다음에 재운다
+            clearTimeout(suspendTimer);
+            suspendTimer = setTimeout(() => { if (!PAUSED) return; for (const c of contexts) { try { if (c.state === "running") c.suspend(); } catch (e) {} } }, FADE * 1000 + 20);
           };
           const resume = () => {
             if (!PAUSED) return; PAUSED = false; resumedGap = true;
             post("bowl", { event: "audio", msg: "resume " + contexts.size + "개" });
-            applyGain();
+            clearTimeout(suspendTimer);
+            applyGain(true);
             // 게임별 재개 처리 (MV·MZ: 멈춘 시간 따라잡기 막기, BowlScripts.nwShim)
             try { if (window.__bingsuResumeHook) window.__bingsuResumeHook(); } catch (e) {}
             for (const c of contexts) { try { if (c.state === "suspended") c.resume(); } catch (e) {} }
@@ -338,6 +435,24 @@ enum BowlScripts {
             },
             reset() { post("rumble", { duration: 0, strong: 0, weak: 0 }); return Promise.resolve("complete"); },
           };
+          // 웹 표준 폰 진동(navigator.vibrate): iOS WebKit 에는 없어 조용히 무시되던 것을 같은 진동 길로 잇는다.
+          // 숫자 하나는 그 길이만큼, 배열은 [울림, 쉼, 울림, …]. 0·빈 배열은 멈춤. 한 번에 10초까지만
+          try {
+            let vibTimers = [];
+            const vibrate = (p) => {
+              vibTimers.forEach(clearTimeout); vibTimers = [];
+              const a = Array.isArray(p) ? p : [p];
+              let t = 0, any = false;
+              for (let i = 0; i < a.length && t < 10000; i++) {
+                const ms = Math.max(0, Math.min(5000, Number(a[i]) || 0));
+                if (i % 2 === 0 && ms > 0) { any = true; const at = t; vibTimers.push(setTimeout(() => post("rumble", { duration: ms, strong: 0.6, weak: 0.6, src: "vibrate" }), at)); }
+                t += ms;
+              }
+              if (!any) post("rumble", { duration: 0, strong: 0, weak: 0, src: "vibrate" });
+              return true;
+            };
+            Object.defineProperty(navigator, "vibrate", { configurable: true, writable: true, value: vibrate });
+          } catch (e) {}
           const origGet = typeof navigator.getGamepads === "function" ? navigator.getGamepads.bind(navigator) : () => [];
           Object.defineProperty(navigator, "getGamepads", { configurable: true, writable: true, value: function () {
             let list = [];
@@ -374,7 +489,7 @@ enum BowlScripts {
               target.dispatchEvent(ev);
               if (down && window.__bingsuKeyDebug) post("bowl", { event: "key", msg: code + " keyCode=" + ev.keyCode + " prevented=" + ev.defaultPrevented + " target=" + (target === window ? "window" : target === document ? "document" : target.tagName) });
             },
-            flush, pause, resume, kickAudio, restartAudio, setFpsCap, setVolume, setRenderScale,
+            flush, pause, resume, kickAudio, restartAudio, setFpsCap, setVolume, setRenderScale, setDuck, setMuted,
           };
           post("bowl", { event: "ready", msg: "restore=" + restored });
         })();
@@ -755,7 +870,7 @@ enum BowlScripts {
           const keep = () => {
             if (!on || held || document.hidden) { if (el) el.pause(); return; }
             if (!el) {
-              el = document.createElement("audio");
+              el = document.createElement("audio"); el.__bKeep = true;   // 원래 무음이라 소리 끄기에서 뺀다
               el.loop = true; el.preload = "auto"; el.setAttribute("playsinline", ""); el.setAttribute("x-webkit-airplay", "deny");
               el.src = silentURL();
             }
@@ -906,20 +1021,25 @@ enum BowlScripts {
     })();
     """
 
-    /// 3D 그리기 가속 (일시정지 설정, 기본 끔, 2026-12-05). 어떤 웹 게임에도 넣지만, 아래 세 단계가 그대로 나올 때만 손댄다.
+    /// 3D 그리기 가속 (일시정지 설정, 2026-12-05, 빌드 65 부터 기본 켬). 어떤 웹 게임에도 넣지만, 아래 세 단계가 그대로 나올 때만 손댄다.
     /// 3D 필드 위에 캐릭터를 그리는 게임이 "지형 뒤에 가려지기"를 이렇게 하는 일이 있다 (레조넌스 4.1.0 captureCover):
     ///   ① 다른 캔버스 X 에 화면 캔버스 S 의 한 부분을 복사 (`copy`)
     ///   ② X 를 WebGL 캔버스 G 의 알파로 오림 (`destination-in`)
     ///   ③ X 를 S 의 같은 자리에 다시 덮음
     /// WebKit 은 그리는 도중의 S 를 읽으면(①) 그때까지의 그리기를 GPU 에서 끝내고 넘겨받아야 해서, 캐릭터 수만큼 한 프레임이 멈춘다
     /// (iPhone 16, 칠보시티 바닷가: 가림 4~5번에 25~29fps → 이 방식으로 59~60fps). ① ② 를 미뤄 두었다가 ③ 에서 G 의 그 부분을 S 에 바로 그린다.
-    /// 결과는 같은 그림이다(S 의 그 자리는 G 를 옮겨 그린 것이므로). 순서가 어긋나면 미뤄 둔 것을 원래대로 그려 놓고 손을 뗀다.
+    /// 결과는 같은 그림이다(S 의 그 자리는 G 를 옮겨 그린 것이므로). 순서가 어긋나면 미뤄 둔 것을 그때의 설정으로 그려 놓고 손을 뗀다.
+    /// 다른 점: G 가 반투명한 자리(물·모서리)는 원래 방식이 "S 에 섞인 색"을 덮고 이 방식은 "G 의 색"을 덮어 조금 다를 수 있다.
+    /// 또 캐릭터보다 먼저 화면 전체에 덧칠한 효과(밤 색조 등)가 있으면 그 자리만 효과가 빠진다 — 레조넌스 4.1.0 은 효과를 캐릭터 다음에 덮는다.
     static func drawFix(on: Bool) -> String {
         """
         (() => {
           if (window.__bingsuDrawFixReady) return; window.__bingsuDrawFixReady = true;
           window.__bingsuDrawFix = \(on ? "true" : "false");
-          let hits = 0; window.__bingsuDrawFixHits = () => { const h = hits; hits = 0; return h; };
+          // 맞음(③ 까지 가서 바로 그림)·어긋남(중간에 끊겨 원래대로 그림) 횟수. 계기가 10초마다 성능 기록으로 보낸다
+          let hits = 0; const stat = { hit: 0, miss: 0 };
+          window.__bingsuDrawFixHits = () => { const h = hits; hits = 0; return h; };
+          window.__bingsuDrawFixStats = () => stat;
           const OC = window.OffscreenCanvas;
           const gl = new WeakSet();
           const markGL = (proto) => {
@@ -928,17 +1048,25 @@ enum BowlScripts {
           };
           markGL(window.HTMLCanvasElement && HTMLCanvasElement.prototype); markGL(OC && OC.prototype);
           const onScreen = (c) => c instanceof HTMLCanvasElement && c.isConnected;
+          // 그리기 설정: 미룬 그리기를 나중에 할 때 그때의 설정으로 되돌려 그린다 (잘라내기는 읽을 수 없어 clip·restore·reset 전에 먼저 그린다)
+          const KEYS = ["globalAlpha", "globalCompositeOperation", "imageSmoothingEnabled", "imageSmoothingQuality", "filter",
+                        "shadowBlur", "shadowColor", "shadowOffsetX", "shadowOffsetY"];
+          const snap = (c) => { const o = { t: c.getTransform ? c.getTransform() : null }; for (const k of KEYS) if (k in c) o[k] = c[k]; return o; };
+          const put = (c, o) => { if (o.t && c.setTransform) c.setTransform(o.t); for (const k of KEYS) if (k in o) { try { c[k] = o[k]; } catch (e) {} } };
           // 미뤄 둔 ①·② (X 하나당 하나)
           let pend = null;
           const P = [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D].filter(Boolean).map((k) => k.prototype);
           const raw = new Map(P.map((p) => [p, p.drawImage]));
+          // 끊겼을 때 원래대로: ② 까지 왔으면 X 를 G 로 채운다 — 그사이 S 에 캐릭터가 그려졌을 수 있어 S 를 다시 읽지 않는다
+          // (맞았을 때와 같은 그림). ① 만이면 S 는 아직 손대지 않은 그대로라 원래 그리기를 한다
           const flush = () => {
             const q = pend; pend = null; if (!q) return;
-            const c = q.ctx, op = c.globalCompositeOperation, sm = c.imageSmoothingEnabled;
+            stat.miss++;
+            const c = q.ctx, now = snap(c);
             try {
-              c.globalCompositeOperation = "copy"; q.di.call(c, ...q.a1);
-              if (q.a2) { c.globalCompositeOperation = "destination-in"; c.imageSmoothingEnabled = q.sm2; q.di.call(c, ...q.a2); }
-            } finally { c.globalCompositeOperation = op; c.imageSmoothingEnabled = sm; }
+              if (q.a2) { put(c, q.st2); c.globalCompositeOperation = "copy"; q.di.call(c, ...q.a2); }
+              else { put(c, q.st1); q.di.call(c, ...q.a1); }
+            } catch (e) {} finally { put(c, now); }
           };
           for (const p of P) {
             const di = raw.get(p);
@@ -949,37 +1077,57 @@ enum BowlScripts {
               if (a.length === 8 && onScreen(src) && x !== src && this.globalCompositeOperation === "copy"
                   && a[4] === 0 && a[5] === 0 && a[2] === a[6] && a[3] === a[7]) {
                 if (pend) flush();
-                pend = { ctx: this, di, x, s: src, ax: a[0], ay: a[1], w: a[2], h: a[3], a1: [src, ...a] };
+                pend = { ctx: this, di, x, s: src, ax: a[0], ay: a[1], w: a[2], h: a[3], a1: [src, ...a], st1: snap(this) };
                 return;
               }
               if (pend) {
                 // ② X ← G (destination-in)
                 if (x === pend.x && !pend.a2 && gl.has(src) && a.length === 8 && this.globalCompositeOperation === "destination-in") {
-                  pend.a2 = [src, ...a]; pend.g = src; pend.sm2 = this.imageSmoothingEnabled; return;
+                  pend.a2 = [src, ...a]; pend.g = src; pend.st2 = snap(this); return;
                 }
                 // ③ S ← X, 같은 자리 같은 크기
                 if (pend.a2 && src === pend.x && x === pend.s && a.length === 8 && a[0] === 0 && a[1] === 0
                     && a[2] === pend.w && a[3] === pend.h && a[4] === pend.ax && a[5] === pend.ay && a[6] === pend.w && a[7] === pend.h) {
                   const q = pend; pend = null; const g = q.a2;
-                  const sm = this.imageSmoothingEnabled; this.imageSmoothingEnabled = q.sm2;
-                  try { hits++; return di.call(this, q.g, g[1], g[2], g[3], g[4], q.ax + g[5], q.ay + g[6], g[7], g[8]); }
+                  const sm = this.imageSmoothingEnabled; this.imageSmoothingEnabled = q.st2.imageSmoothingEnabled;
+                  try { hits++; stat.hit++; return di.call(this, q.g, g[1], g[2], g[3], g[4], q.ax + g[5], q.ay + g[6], g[7], g[8]); }
                   finally { this.imageSmoothingEnabled = sm; }
                 }
-                // 그 밖에 X 를 쓰거나 읽으면 미뤄 둔 것을 먼저 그린다
-                if (x === pend.x || src === pend.x) flush();
+                // ② 전에 S 에 그리면 ① 이 읽을 그림이 바뀌므로 먼저 그린다. X 를 쓰거나 읽어도 먼저
+                if (x === pend.x || src === pend.x || (!pend.a2 && x === pend.s)) flush();
               }
               return di.call(this, src, ...a);
             };
-            // X 에 다른 그리기·읽기가 끼면 미뤄 둔 것부터
-            for (const m of ["getImageData", "putImageData", "fillRect", "clearRect", "fill", "stroke", "fillText", "strokeText"]) {
+            // X 에 다른 그리기·읽기·잘라내기가 끼거나, ② 전에 S 에 그리면 미뤄 둔 것부터
+            for (const m of ["getImageData", "putImageData", "fillRect", "clearRect", "fill", "stroke", "fillText", "strokeText",
+                             "clip", "restore", "reset", "createPattern"]) {
               const f = p[m]; if (typeof f !== "function") continue;
-              p[m] = function (...a) { if (pend && this.canvas === pend.x) flush(); return f.apply(this, a); };
+              p[m] = function (...a) {
+                if (pend && (this.canvas === pend.x || (!pend.a2 && this.canvas === pend.s) || (m === "createPattern" && a[0] === pend.x))) flush();
+                return f.apply(this, a);
+              };
             }
           }
-          // X 를 그림으로 꺼내 가는 경우
-          if (OC && OC.prototype.transferToImageBitmap) {
-            const t = OC.prototype.transferToImageBitmap;
-            OC.prototype.transferToImageBitmap = function () { if (pend && this === pend.x) flush(); return t.call(this); };
+          // X 를 그림·파일로 꺼내 가거나, 3D 텍스처로 올리거나, 크기를 바꾸는 경우
+          const before = (proto, names, hit) => {
+            if (!proto) return;
+            for (const n of names) {
+              const f = proto[n]; if (typeof f !== "function") continue;
+              proto[n] = function (...a) { if (pend && hit(this, a)) flush(); return f.apply(this, a); };
+            }
+          };
+          before(OC && OC.prototype, ["transferToImageBitmap", "convertToBlob"], (t) => t === pend.x);
+          before(window.HTMLCanvasElement && HTMLCanvasElement.prototype, ["toDataURL", "toBlob"], (t) => t === pend.x);
+          const cib = window.createImageBitmap;
+          if (cib) window.createImageBitmap = function (src, ...a) { if (pend && src === pend.x) flush(); return cib.call(this, src, ...a); };
+          for (const k of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+            before(k && k.prototype, ["texImage2D", "texSubImage2D"], (t, a) => a.includes(pend.x));
+          }
+          for (const C of [OC, window.HTMLCanvasElement]) {
+            for (const k of ["width", "height"]) {
+              const d = C && Object.getOwnPropertyDescriptor(C.prototype, k); if (!d || !d.set) continue;
+              Object.defineProperty(C.prototype, k, { ...d, set(v) { if (pend && this === pend.x) flush(); d.set.call(this, v); } });
+            }
           }
           // 프레임이 끝날 때까지 ③ 이 안 오면 원래대로 그려 둔다
           const tick = () => { if (pend) flush(); requestAnimationFrame(tick); };
@@ -1426,7 +1574,9 @@ enum BowlScripts {
     static let fullscreenCSS = """
     (() => {
       const s = document.createElement("style");
-      s.textContent = "html,body{overscroll-behavior:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}";
+      // 게임이 안쪽 요소에 user-select 를 다시 켜도 길게 눌러 글자가 잡히지 않게 모든 요소에 건다. 글자 입력 칸은 그대로 둔다
+      s.textContent = "html,body{overscroll-behavior:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}"
+        + " *:not(input):not(textarea):not([contenteditable]):not([contenteditable] *){-webkit-touch-callout:none!important;-webkit-user-select:none!important;user-select:none!important}";
       (document.head || document.documentElement).appendChild(s);
       let vp = document.querySelector('meta[name=viewport]');
       if (!vp) { vp = document.createElement('meta'); vp.name = 'viewport'; document.head.appendChild(vp); }

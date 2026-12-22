@@ -124,7 +124,7 @@ struct DishPrefs: Codable, Equatable {
     var playInSilent: Bool?       // 무음 모드에서도 소리 재생. nil = 설정 › 소리·진동의 값 (빌드 21 에서 더함, 예전 파일엔 없음 → nil)
     var musicRate: MusicRate?     // 포켓로그 배경음악 음질. nil = 절약(24kHz) (빌드 23 에서 더함, 예전 파일엔 없음 → nil)
     var audioCache: Bool?         // 포켓로그 소리·그림·JSON 을 기기에 저장해 다시 받지 않기. nil = 켬 (2026-11-01 사용자 결정: 설정에서 끌 수 있게)
-    /// 일시정지 › 3D 그리기 가속 (BowlScripts.drawFix): 화면 캔버스를 읽어 와 다시 덮는 그리기를 줄인다. nil = 끔 (개발 중이라 원하는 사람만 켠다, 사용자 2026-12-05)
+    /// 일시정지 › 3D 그리기 가속 (BowlScripts.drawFix): 화면 캔버스를 읽어 와 다시 덮는 그리기를 줄인다. nil = 켬, false = 끔 (빌드 63 은 원하는 사람만 켰고, 빌드 65 부터 기본 켬, 사용자 2026-12-10)
     var drawFix: Bool?
     var allowOnline: Bool?        // 기기 안 게임(RPG Maker·Electron·MV·MZ, 웹 계열은 빌드 45 부터)의 온라인 접속 허용. nil = 켬 (2026-10-31 사용자 결정: 기본 온라인. 빌드 22 에서 더함, 예전 파일엔 없음 → nil)
     var rubyOverride: String?     // RPG Maker 게임의 Ruby 버전 "18"/"19"/"31". nil = 자동 (빌드 26 에서 더함, 예전 파일엔 없음 → nil). 설정 화면에서 뺐고 더는 읽지 않음 — 저장 파일 호환 때문에 남겨 둠

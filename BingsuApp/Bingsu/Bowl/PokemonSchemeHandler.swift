@@ -13,6 +13,12 @@ final class PokemonSchemeHandler: NSObject, WKURLSchemeHandler {
     private var stopped: Set<ObjectIdentifier> = []
     private let queue = DispatchQueue(label: "bingsu.scheme", qos: .userInitiated, attributes: .concurrent)
 
+    /// 넘기기 전에 게임 파일 한 곳을 고친다 (어댑터, docs/memory/ADAPTERS.md).
+    /// 이름이 `file` 로 시작하는 .js 에 `find` 가 정확히 한 번 있을 때만 `put` 으로 바꾸고, 아니면 그대로 넘긴다.
+    /// 웹 보기를 띄우기 전에만 채운다
+    struct Patch { let file: String; let find: String; let put: String; let label: String }
+    var patches: [Patch] = []
+
     init(gameRoot: URL) {
         self.root = gameRoot
         rootReal = gameRoot.resolvingSymlinksInPath().standardizedFileURL.path
@@ -37,12 +43,33 @@ final class PokemonSchemeHandler: NSObject, WKURLSchemeHandler {
             guard let file = self.resolve(url) else {
                 respond(HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!, nil); return
             }
-            guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
+            guard var data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
                 respond(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, nil); return
             }
+            if !self.patches.isEmpty, file.pathExtension == "js" { data = self.patched(data, name: file.lastPathComponent) }
+            #if DEBUG
+            // 자동 조작(`BINGSU_DRIVE`) 중이면 게임이 감춰 둔 디버그 장치(globalThis.__game)를 연다 — 시뮬레이터 메모리 측정용
+            if DevEnv["BINGSU_DRIVE"] != nil, file.lastPathComponent.hasPrefix("index-"), file.pathExtension == "js",
+               let s = String(data: data, encoding: .utf8), s.contains("expose:!1") {
+                data = Data(s.replacingOccurrences(of: "expose:!1", with: "expose:!0").utf8)
+                NSLog("[Bowl] drive: game debug exposed")
+            }
+            #endif
             let (resp, body) = SchemeFile.response(url: url, data: data, mime: SchemeFile.mime(for: file), request: request)
             respond(resp, body)
         }
+    }
+
+    private func patched(_ data: Data, name: String) -> Data {
+        var out = data
+        for p in patches where name.hasPrefix(p.file) {
+            guard let s = String(data: out, encoding: .utf8) else { break }
+            let parts = s.components(separatedBy: p.find)
+            guard parts.count == 2 else { NSLog("[Bowl] patch \(p.label): not found (\(parts.count - 1)) in \(name)"); continue }
+            out = Data(parts.joined(separator: p.put).utf8)
+            NSLog("[Bowl] patch \(p.label): applied to \(name)")
+        }
+        return out
     }
 
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {

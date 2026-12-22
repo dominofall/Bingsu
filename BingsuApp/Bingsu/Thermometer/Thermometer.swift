@@ -25,6 +25,46 @@ final class Thermometer: ObservableObject {
     @Published var thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     @Published var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Published var memoryMB: Double = 0
+    /// 메모리 계기 (빌드 64, BowlScripts.gauge): 게임이 쥔 큰 덩어리의 종류별 합. 10초마다, 없으면 nil
+    @Published var gauge: Gauge?
+    /// 이번 판의 계기 합 최고값 (MB)
+    private(set) var gaugePeakMB: Double = 0
+
+    /// 게임이 보낸 계기 값 (MB). 게임이 보낸 값이라 숫자만 받고 범위를 검증한다
+    struct Gauge: Equatable {
+        var tex, canvas, bitmap, image, audio, blob: Double
+        var totalMB: Double { tex + canvas + bitmap + image + audio + blob }
+        /// 3D 그리기 가속의 맞음·어긋남 누계 (이 페이지에서). 가속이 한 번도 안 걸렸으면 0
+        var fixHit = 0, fixMiss = 0
+
+        init?(_ any: Any?) {
+            guard let d = any as? [String: Any] else { return nil }
+            func mb(_ k: String) -> Double? {
+                guard let v = (d[k] as? NSNumber)?.doubleValue, v.isFinite, v >= 0, v <= 65_536 else { return nil }
+                return v
+            }
+            guard let t = mb("tex"), let c = mb("canvas"), let b = mb("bitmap"), let i = mb("image"),
+                  let a = mb("audio"), let o = mb("blob") else { return nil }
+            tex = t; canvas = c; bitmap = b; image = i; audio = a; blob = o
+            func count(_ k: String) -> Int { guard let v = (d[k] as? NSNumber)?.doubleValue, v.isFinite, v >= 0, v < 1e12 else { return 0 }; return Int(v) }
+            fixHit = count("fixHit"); fixMiss = count("fixMiss")
+        }
+
+        /// 기록·로그용 한 줄
+        var line: String {
+            String(format: "합 %.0f · 텍스처 %.0f · 캔버스 %.0f · 비트맵 %.0f · 그림 %.0f · 소리 %.0f · blob %.0f MB",
+                   totalMB, tex, canvas, bitmap, image, audio, blob)
+        }
+    }
+
+    /// 계기 값을 받을 때마다 (성능 기록이 최고값을 남긴다)
+    var onGauge: ((Gauge) -> Void)?
+
+    func ingestGauge(_ g: Gauge) {
+        gauge = g
+        gaugePeakMB = max(gaugePeakMB, g.totalMB)
+        onGauge?(g)
+    }
 
     /// 소리 진단 (설정 › 문제 해결 › 소리 문제 진단): 게임의 AudioContext 상태. 게임이 보낸 값이라 범위를 검증한다
     struct AudioStat: Equatable {

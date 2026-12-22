@@ -155,6 +155,7 @@ struct MenuBoardView: View {
     /// 게임 열기. 멈춰 둔 게임은 바로 이어 하고, 새로 열 때는 클라우드(iCloud·Google Drive)에 더 새 저장이 있는지 먼저 본다.
     private func serve(_ dish: Dish) {
         guard dish.recipe.servable else { return }
+        QuickActions.remember(id: dish.id, title: dish.title)
         if running?.id == dish.id {
             withAnimation(.easeOut(duration: 0.2)) { showBowl = true }
             return
@@ -167,6 +168,12 @@ struct MenuBoardView: View {
             opening = nil
             if let c { conflict = c } else { open(dish) }
         }
+    }
+
+    private func openPendingQuickAction() {
+        guard let id = menu.pendingOpen, let d = menu.dishes.first(where: { $0.id == id }) else { return }
+        menu.pendingOpen = nil
+        serve(d)
     }
 
     private func open(_ dish: Dish) {
@@ -365,7 +372,7 @@ struct MenuBoardView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { patching = PatchRequest(dish: dish, offer: offer) }
             }) { _ in showDelivery = false; menu.refresh() }
         }
-        .onAppear { wireNavigator() }
+        .onAppear { wireNavigator(); if let id = QuickActions.take() { menu.pendingOpen = id } }
         .onChange(of: homeActive) { _, a in nav.active = a }
         .onChange(of: gridWidth) { _, w in
             // 적응형 그리드가 고르는 열 수와 같은 식: (너비 + 간격) / (최소 폭 + 간격)
@@ -373,6 +380,8 @@ struct MenuBoardView: View {
         }
         .onReceive(menu.$dishes) { dishes in
             Igloo.shared.setDishes(dishes)
+            if !dishes.isEmpty { QuickActions.keep(ids: Set(dishes.map(\.id))) }
+            DispatchQueue.main.async { openPendingQuickAction() }
             if !didInitialSync, !dishes.isEmpty {
                 didInitialSync = true
                 Task { await Igloo.shared.syncAll(except: Set([running?.dataPathApp].compactMap { $0 })) }
@@ -395,6 +404,8 @@ struct MenuBoardView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if patching == nil { patching = req } }
             }
         }
+        // 앱 아이콘 바로가기로 고른 게임 (꺼져 있다 켜졌으면 목록이 찬 뒤에 연다)
+        .onChange(of: menu.pendingOpen, initial: true) { _, _ in openPendingQuickAction() }
         .onChange(of: menu.pendingImport, initial: true) { _, url in
             guard let url else { return }
             menu.pendingImport = nil

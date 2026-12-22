@@ -80,7 +80,7 @@ struct PerfRestartRow: View {
         let last = restarts.last!
         VStack(alignment: .leading, spacing: 2) {
             Text("다시 불러옴 \(restarts.count)번" + (crashes.count < restarts.count ? " (게임 자체 새로고침 \(restarts.count - crashes.count)번)" : ""))
-            Text("최근: \(last.at.formatted(date: .abbreviated, time: .shortened)) · \(last.kind == .crash ? "메모리 부족 추정" : "게임 새로고침") · 연 지 \(PerfSessionRow.duration(last.afterSeconds)) · 화질 \(last.quality.label)" + (last.background ? " · 안 보일 때" : ""))
+            Text("최근: \(last.at.formatted(date: .abbreviated, time: .shortened)) · \(last.label) · 연 지 \(PerfSessionRow.duration(last.afterSeconds)) · 화질 \(last.quality.label)" + (last.background ? " · 안 보일 때" : ""))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

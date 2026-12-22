@@ -340,6 +340,11 @@ struct LicensesView: View {
                 }
                 .padding(.vertical, 2)
                 VStack(alignment: .leading, spacing: 4) {
+                    Text("stb_vorbis 1.22").font(.headline)
+                    Text("MIT License 또는 퍼블릭 도메인 · 긴 배경음악(ogg) 재생에 사용").font(.subheadline).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+                VStack(alignment: .leading, spacing: 4) {
                     Text("ZIPFoundation 0.9.20").font(.headline)
                     Text("MIT License · 게임 파일(zip) 풀기에 사용").font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -407,7 +412,7 @@ struct LicensesView: View {
             } header: {
                 Text("RPG Maker 게임 엔진")
             } footer: {
-                Text("빙수는 RPG Maker 게임을 돌리려고 mkxp-z-apple-mobile 을 고치지 않은 채 묶어 넣어요. 엔진은 GNU GPL 이라 누구나 위 주소에서 같은 판의 소스를 받을 수 있어요. 엔진을 묶는 빙수 쪽 빌드 방법은 빙수 소스의 BingsuApp/BrassBowl 폴더에 있어요.")
+                Text("빙수는 RPG Maker 게임을 돌리려고 mkxp-z-apple-mobile 을 조금 고친 판(modified version)을 묶어 넣어요. 엔진은 GNU GPL 이라 누구나 위 주소에서 원본 소스를 받을 수 있어요. 고친 내용과 엔진을 묶는 방법은 빙수 소스의 BingsuApp/BrassBowl 폴더에 있어요.")
             }
         }
         .navigationTitle("오픈소스 라이선스")
