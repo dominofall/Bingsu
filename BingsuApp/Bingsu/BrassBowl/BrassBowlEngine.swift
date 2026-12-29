@@ -595,6 +595,12 @@ final class BrassBowlEngine: ObservableObject {
       @why = nil
       @wait = 0
       @n = 0
+      @data = nil
+      @in_main = false
+      @jumping = false
+      @tries = 0
+      @fiber = nil
+      @born = nil
       @busy = false
       @hooked = false
       @rtp_hooked = false
@@ -643,7 +649,9 @@ final class BrassBowlEngine: ObservableObject {
         @n += 1
         if @pending
           @wait += 1
-          answer("busy #{@why || 'scene'}") if @wait > LIMIT
+          leave = @pending[0] == "load" && leave?
+          throw :bingsu_scoop_load if leave
+          answer("busy #{@why || 'scene'}") if @pending && !@jumping && @wait > LIMIT
           return
         end
         return unless @n % 6 == 0
@@ -656,6 +664,9 @@ final class BrassBowlEngine: ObservableObject {
         @file = slot_file(name)
         @wait = 0
         @why = nil
+        @data = nil
+        @jumping = false
+        @tries = 0
         hook_map
       rescue Exception
         @pending = nil
@@ -771,7 +782,7 @@ final class BrassBowlEngine: ObservableObject {
 
       # 맵 장면 update 맨 앞. 불러왔으면 true (그 프레임의 원래 update 는 건너뛴다)
       def self.on_map(scene)
-        return false if @pending.nil? || @busy
+        return false if @pending.nil? || @busy || @jumping
         op = @pending[0]
         why = blocked(op, scene)
         if why
@@ -864,7 +875,12 @@ final class BrassBowlEngine: ObservableObject {
             # 그 경로 함수를 잠깐 빙수 임시 파일로 돌리고, 자동 저장으로 불러 게임의 "지금 칸"은 그대로 둔다
             ok = multi_save
           else
-            ok = Game.save(tmp)
+            begin
+              ok = Game.save(tmp)
+            rescue ArgumentError
+              raise unless SaveData.respond_to?(:filename_from_index) && SaveData.respond_to?(:save_to_file)
+              ok = index_save
+            end
           end
         when "ess_old"
           hook_rtp
@@ -893,6 +909,31 @@ final class BrassBowlEngine: ObservableObject {
         true
       end
 
+      # Game.save 가 칸 번호를 받아 경로를 스스로 만드는 게임 (HGSS Multi-Save: 소원의 별).
+      # 파일을 쓰는 SaveData.save_to_file 의 경로만 저장하는 동안 빙수 임시 파일로 돌린다. 게임의 저장 칸 파일은 건드리지 않고,
+      # 게임이 적어 두는 "지금 칸" 번호도 쓰기 전에 되돌린다
+      def self.index_save
+        SaveData.singleton_class.send(:prepend, BingsuScoopIndex) unless SaveData.is_a?(BingsuScoopIndex)
+        st = $stats
+        has = st.respond_to?(:save_filename_number) && st.respond_to?(:save_filename_number=)
+        @index_keep = has ? st.save_filename_number : nil
+        @indexing = true
+        begin
+          Game.save(@index_keep.is_a?(Integer) ? @index_keep : 0)
+        ensure
+          @indexing = false
+          index_back
+        end
+      end
+
+      def self.indexing
+        @indexing
+      end
+
+      def self.index_back
+        $stats.save_filename_number = @index_keep if $stats.respond_to?(:save_filename_number=)
+      end
+
       # Game.save 첫 인자가 경로가 아니라 칸 이름인 게임 (Essentials 여러 칸 저장 플러그인)
       def self.multi_save?
         defined?(SaveData::MANUAL_SLOTS) || defined?(SaveData::AUTO_SLOTS) ? true : false
@@ -901,6 +942,10 @@ final class BrassBowlEngine: ObservableObject {
       def self.multi_save
         t = tmp
         sd = class << SaveData; self; end
+        if prepended?(sd, :get_full_path)
+          sd.send(:prepend, BingsuScoopPath) unless SaveData.is_a?(BingsuScoopPath)
+          return Game.save(:bingsu_scoop, true)
+        end
         sd.send(:alias_method, :bingsu_scoop_full_path, :get_full_path)
         sd.send(:define_method, :get_full_path) { |f| f == :bingsu_scoop ? t : bingsu_scoop_full_path(f) }
         begin
@@ -914,19 +959,22 @@ final class BrassBowlEngine: ObservableObject {
       def self.load(k)
         case k
         when "ess_new"
-          data = SaveData.read_from_file(@file)
+          data = @data || SaveData.read_from_file(@file)
           old = $scene
           log("load before #{where}")
           # v20+ 의 load_all_values 는 이미 불러온 값을 건너뛴다. 게임 중에는 모두 불러온 상태라 그대로면 아무것도 안 바뀐다
           # (어나더 레드 2026-11-22: 불러오기 "ok" 인데 맵·좌표가 그대로). 타이틀로 돌아갈 때처럼 먼저 풀어 둔다 (설정 같은 시작값은 그대로)
           SaveData.mark_values_as_unloaded if SaveData.respond_to?(:mark_values_as_unloaded)
+          reload_bootup_values
           $game_temp = Game_Temp.new
           Game.load(data)
+          resume_sound
           log("load after #{where}")
           dispose_as_self(old)
         when "ess_old"
           old = $scene
           load_old
+          resume_sound
           dispose_as_self(old)
         when "ace"
           contents = nil
@@ -987,7 +1035,7 @@ final class BrassBowlEngine: ObservableObject {
 
       # Essentials v16~18: pbSave 가 쓴 순서 그대로 읽고, 불러오기 화면의 "이어하기" 와 같은 순서로 맞춘다.
       # 다 읽고 모양을 확인한 뒤에만 지금 게임 객체를 바꾼다
-      def self.load_old
+      def self.read_old
         objs = []
         File.open(@file, "rb") { |f| objs << Marshal.load(f) until f.eof? }
         trainer, frames, sys, psys, mapid, sw, var, ssw, screen, factory, player, global, pmap, bag, storage = objs
@@ -995,6 +1043,12 @@ final class BrassBowlEngine: ObservableObject {
                sw.is_a?(Game_Switches) && var.is_a?(Game_Variables) && player.is_a?(Game_Player) && factory.respond_to?(:map)
           raise "unknown save layout #{objs.length}"
         end
+        objs
+      end
+
+      def self.load_old
+        objs = @data || read_old
+        trainer, frames, sys, psys, mapid, sw, var, ssw, screen, factory, player, global, pmap, bag, storage = objs
         $PokemonTemp = PokemonTemp.new if defined?(PokemonTemp)
         $game_temp = Game_Temp.new
         $Trainer = trainer
@@ -1029,6 +1083,255 @@ final class BrassBowlEngine: ObservableObject {
         $PokemonMap.updateMap if $PokemonMap.respond_to?(:updateMap)
         $scene = Scene_Map.new
       end
+
+      # 저장할 때 나오던 음악을 다시 튼다. 게임의 이어하기는 맵에 자동 재생 음악이 있을 때만 틀어,
+      # 이벤트로 튼 음악만 있는 맵(Otherside 의 집)에서는 조용해지거나 앞 장면 음악이 남는다
+      def self.resume_sound
+        s = $game_system
+        b = s.playing_bgm
+        s.bgm_play(b) if b
+        b = s.playing_bgs
+        s.bgs_play(b) if b
+      rescue StandardError
+      end
+
+      # 켤 때 한 번만 읽는 값($game_system 등)도 이 파일의 것으로 바꾼다. 그대로 두면 하던 이벤트(map_interpreter)·메뉴 금지가
+      # 불러온 게임에 이어지고, 타이틀에서는 다른 세이브의 값이 섞인다. 게임 중이었다면 옵션($PokemonSystem)은 지금 것을 지킨다
+      def self.reload_bootup_values
+        playing = $scene.is_a?(Scene_Map)
+        list = SaveData.instance_variable_get(:@values)
+        return unless list.respond_to?(:each)
+        list.each do |v|
+          next unless v.respond_to?(:mark_as_unloaded) && v.respond_to?(:id)
+          v.mark_as_unloaded unless playing && v.id == :pokemon_system
+        end
+      end
+
+      # ---- 아무 장면에서나 불러오기 (Essentials) ----
+      # 이 부분도 Ruby 1.8(옛 Essentials)과 3.1 양쪽에서 돈다: prepend·Fiber·compare_by_identity 를 바로 쓰지 않는다
+
+      # Essentials 의 큰 고리는 `$scene.main until $scene.nil?` 다. $scene 에 들어오는 장면마다 main 을 감싸 둔다
+      def self.watch(scene)
+        return if scene.nil? || !defined?(PokemonGlobalMetadata) || !scene.respond_to?(:main)
+        # 첫 장면(타이틀)보다 먼저 만들어진 그림은 게임이 끝까지 쓰는 것이다 (맵 뷰포트 등)
+        @born = drawables if @born.nil?
+        return if scene.instance_variable_get(:@bingsu_scoop_watched)
+        single = class << scene; self; end
+        if single.respond_to?(:prepend, true)
+          # 게임이 장면 하나에 main 을 따로 정의하기도 한다. 그보다 앞에 오게 prepend
+          single.send(:prepend, BingsuScoopMain)
+        else
+          own = scene.singleton_methods(false).map { |m| m.to_s }.include?("main")
+          single.send(:alias_method, :bingsu_scoop_main, :main) if own
+          if own
+            def scene.main(*a)
+              BingsuScoop.around_main { bingsu_scoop_main(*a) }
+            end
+          else
+            def scene.main(*a)
+              BingsuScoop.around_main { super(*a) }
+            end
+          end
+        end
+        scene.instance_variable_set(:@bingsu_scoop_watched, true)
+      rescue StandardError => e
+        log("watch #{e.class}: #{e.message}")
+      end
+
+      def self.fiber
+        defined?(Fiber) && Fiber.respond_to?(:current) ? Fiber.current : nil
+      end
+
+      # 가장 바깥 main 에서만 받는다 (장면 안에서 다른 장면의 main 을 부르는 게임이 있다)
+      def self.around_main
+        return yield if @in_main
+        @in_main = true
+        @fiber = fiber
+        jumped = true
+        result = nil
+        begin
+          catch(:bingsu_scoop_load) do
+            result = yield
+            jumped = false
+          end
+        ensure
+          @in_main = false
+        end
+        jump_load if jumped
+        result
+      end
+
+      # 지금 장면에서 빠져나갈까. 맵 장면이 받아 갈 틈(3프레임)을 준 뒤다.
+      # throw 는 게임의 rescue 에 걸리지 않고 ensure 는 지나간다. ensure 가 막으면 다음 프레임에 다시 한다
+      def self.leave?
+        return false if !@in_main || @wait <= 3
+        return false unless fiber.equal?(@fiber)
+        k = kind
+        return false unless k == "ess_new" || k == "ess_old"
+        unless @jumping
+          return false unless prepare(k)
+          log("load leave #{$scene.class} #{where}")
+          @jumping = true
+        end
+        @tries += 1
+        return true if @tries <= 30
+        @jumping = false
+        @data = nil
+        answer("busy stuck")
+        false
+      end
+
+      # 지금 상태를 버리기 전에 파일을 다 읽고 확인한다. 못 읽으면 게임은 그대로 이어진다
+      def self.prepare(k)
+        unless File.exist?(@file)
+          answer("none")
+          return false
+        end
+        if k == "ess_new"
+          d = SaveData.read_from_file(@file)
+          raise "empty save" unless d.is_a?(Hash) && !d.empty?
+          raise "invalid save" if SaveData.respond_to?(:valid?) && !SaveData.valid?(d)
+          @data = d
+        else
+          @data = read_old
+        end
+        true
+      rescue StandardError, ScriptError => e
+        @data = nil
+        answer("error #{e.class}: #{e.message}".gsub(/\s+/, " ")[0, 160])
+        false
+      end
+
+      def self.jump_load
+        @busy = true
+        k = kind
+        quiet
+        Graphics.freeze
+        load(k)
+        sweep
+        log("load after #{where}")
+        answer("ok #{k} jump")
+      rescue StandardError, ScriptError => e
+        # 이미 이전 장면을 버렸다. 타이틀로 돌려보낸다
+        sweep
+        answer("error #{e.class}: #{e.message}".gsub(/\s+/, " ")[0, 160])
+        $scene = send(:pbCallTitle)
+      ensure
+        @busy = false
+        @jumping = false
+        @data = nil
+      end
+
+      # 이전 장면의 소리·글자 입력·화면 밝기
+      def self.quiet
+        [:bgm_stop, :bgs_stop, :me_stop, :se_stop].each { |m| (Audio.send(m) rescue nil) }
+        (Input.text_input = false) rescue nil
+        (Graphics.brightness = 255) rescue nil
+        BingsuEntry.scene = nil if defined?(BingsuEntry)
+      rescue StandardError
+      end
+
+      def self.kinds
+        [:Sprite, :Plane, :Window, :Tilemap, :Viewport].select { |n| Object.const_defined?(n) }.map { |n| Object.const_get(n) }
+      end
+
+      # 번호 → 그림. 그림을 함께 들고 있어 번호가 다시 쓰이지 않는다
+      def self.drawables
+        out = {}
+        kinds.each { |c| ObjectSpace.each_object(c) { |o| out[o.__id__] = o } }
+        out
+      end
+
+      # 버린 장면이 남긴 그림을 치운다. 첫 장면 전부터 있던 것은 그대로 두고, 전역·모듈이 지금도 들고 있는 것은
+      # 나중에 다시 쓸 수 있으므로 없애지 않고 숨기기만 한다
+      def self.sweep
+        all = drawables
+        held = held_drawables
+        kinds.each do |c|
+          drop = c.instance_method(:dispose)
+          all.each do |id, o|
+            next unless o.is_a?(c)
+            next if @born && @born.has_key?(id)
+            begin
+              next if o.disposed?
+              if !held[id]
+                # 게임이 덧씌운 정리(안에 든 그림까지)를 먼저, 그래도 남으면 엔진 것으로
+                (o.dispose rescue nil)
+                drop.bind(o).call
+              elsif c.name == "Viewport"
+                o.color = Color.new(0, 0, 0, 0)
+                o.tone = Tone.new(0, 0, 0, 0)
+              else
+                o.visible = false
+              end
+            rescue StandardError
+            end
+          end
+        end
+      rescue StandardError => e
+        log("sweep #{e.class}: #{e.message}")
+      end
+
+      def self.held_drawables
+        found = {}
+        seen = {}
+        list = []
+        global_variables.each do |g|
+          next if g.to_s == "$scene" || g.to_s !~ /\A\$[A-Za-z_]\w+\z/
+          list << (eval(g.to_s) rescue nil)
+        end
+        ObjectSpace.each_object(Module) do |m|
+          next if m.equal?(self) || (m.respond_to?(:singleton_class?) && m.singleton_class?)
+          m.instance_variables.each { |v| list << m.instance_variable_get(v) }
+          names = (m.class_variables(false) rescue m.class_variables)
+          names.each { |v| list << (m.send(:class_variable_get, v) rescue nil) }
+        end
+        types = kinds
+        4.times do
+          nxt = []
+          list.each do |o|
+            case o
+            when nil, true, false, Numeric, String, Symbol, Module, Proc, Method then next
+            end
+            next unless Object === o
+            next if seen[o.__id__]
+            seen[o.__id__] = o
+            found[o.__id__] = true if types.any? { |c| c === o }
+            if o.is_a?(Array)
+              nxt.concat(o) if o.length <= 500
+            elsif o.is_a?(Hash)
+              nxt.concat(o.values) if o.length <= 500
+            else
+              o.instance_variables.each { |v| nxt << o.instance_variable_get(v) }
+            end
+          end
+          list = nxt
+        end
+        found
+      end
+    end
+
+    # 장면의 main 에 끼어들 모듈 (prepend 를 쓸 수 있는 Ruby 에서만, 위 watch)
+    module BingsuScoopMain
+      def main(*a)
+        BingsuScoop.around_main { super }
+      end
+    end
+
+    # 여러 칸 저장 플러그인의 경로에 끼어들 모듈 (이미 prepend 를 쓰는 게임에서만, 위 multi_save)
+    module BingsuScoopPath
+      def get_full_path(f)
+        f == :bingsu_scoop ? BingsuScoop.tmp : super
+      end
+    end
+
+    # 칸 번호를 받는 게임의 파일 쓰기에 끼어들 모듈 (위 index_save)
+    module BingsuScoopIndex
+      def save_to_file(path)
+        return super unless BingsuScoop.indexing
+        BingsuScoop.index_back
+        super(BingsuScoop.tmp)
+      end
     end
 
     # Scene_Map#update 에 끼어들 모듈 (prepend 를 쓸 수 있는 Ruby 에서만, 위 hook_map)
@@ -1046,6 +1349,8 @@ final class BrassBowlEngine: ObservableObject {
         bingsu_scoop_gupdate(*a)
       end
     end
+
+    trace_var(:$scene, proc { |s| BingsuScoop.watch(s) })
     """#
 
     // MARK: 세이브 카드 (빌드 49, Freezer/SaveCard.swift)
@@ -1117,6 +1422,12 @@ final class BrassBowlEngine: ObservableObject {
         false
       end
 
+      def self.single(o)
+        class << o; self; end
+      end
+
+      # 게임의 저장 함수를 감싼다. 이미 prepend 된 함수에 alias 를 걸면 게임 모듈의 super 가 우리 함수로 돌아와
+      # 끝없이 돈다(배틀 오페라 iPhone 판, SystemStackError). 그런 게임은 아래 BingsuCard… 모듈을 prepend 한다
       def self.install
         if !@done[:map] && defined?(Scene_Map) && has(Scene_Map, :update)
           @done[:map] = true
@@ -1140,52 +1451,68 @@ final class BrassBowlEngine: ObservableObject {
           next unless c.instance_methods(false).map { |m| m.to_s }.include?("write_save_data") ||
                       c.private_instance_methods(false).map { |m| m.to_s }.include?("write_save_data")
           @done[cn] = true
-          c.class_eval do
-            alias_method :bingsu_card_write, :write_save_data
-            def write_save_data(file, *a)
-              r = bingsu_card_write(file, *a)
-              BingsuCard.later(file.path) if file.respond_to?(:path)
-              r
+          if prepended?(c, :write_save_data)
+            c.send(:prepend, BingsuCardWrite)
+          else
+            c.class_eval do
+              alias_method :bingsu_card_write, :write_save_data
+              def write_save_data(file, *a)
+                r = bingsu_card_write(file, *a)
+                BingsuCard.later(file.path) if file.respond_to?(:path)
+                r
+              end
             end
           end
         end
         # VX Ace: DataManager.save_game_without_rescue(index)
         if !@done[:ace] && defined?(DataManager) && DataManager.respond_to?(:save_game_without_rescue) && DataManager.respond_to?(:make_filename)
           @done[:ace] = true
-          class << DataManager
-            alias_method :bingsu_card_save, :save_game_without_rescue
-            def save_game_without_rescue(index)
-              r = bingsu_card_save(index)
-              BingsuCard.later(make_filename(index)) if r
-              r
+          if prepended?(single(DataManager), :save_game_without_rescue)
+            single(DataManager).send(:prepend, BingsuCardAce)
+          else
+            class << DataManager
+              alias_method :bingsu_card_save, :save_game_without_rescue
+              def save_game_without_rescue(index)
+                r = bingsu_card_save(index)
+                BingsuCard.later(make_filename(index)) if r
+                r
+              end
             end
           end
         end
         # Essentials v19~21: Game.save(경로 = SaveData::FILE_PATH, safe: …)
         if !@done[:ess_new] && defined?(Game) && Game.respond_to?(:save) && defined?(SaveData)
           @done[:ess_new] = true
-          class << Game
-            alias_method :bingsu_card_gsave, :save
-            def save(*a, &b)
-              r = bingsu_card_gsave(*a, &b)
-              f = BingsuCard.ess_path(a.first)
-              BingsuCard.later(f) if r && f
-              r
+          if prepended?(single(Game), :save)
+            single(Game).send(:prepend, BingsuCardGame)
+          else
+            class << Game
+              alias_method :bingsu_card_gsave, :save
+              def save(*a, &b)
+                r = bingsu_card_gsave(*a, &b)
+                f = BingsuCard.ess_path(a.first)
+                BingsuCard.later(f) if r && f
+                r
+              end
+              send(:ruby2_keywords, :save) if respond_to?(:ruby2_keywords, true)
             end
-            send(:ruby2_keywords, :save) if respond_to?(:ruby2_keywords, true)
           end
         end
         # Essentials v16~18: pbSave → RTP.getSaveFileName("Game.rxdata")
         if !@done[:ess_old] && !@done[:ess_new] && defined?(PokemonGlobalMetadata) && has(Object, :pbSave) && defined?(RTP) &&
            RTP.respond_to?(:getSaveFileName)
           @done[:ess_old] = true
-          Object.class_eval do
-            alias_method :bingsu_card_pbsave, :pbSave
-            def pbSave(*a)
-              r = bingsu_card_pbsave(*a)
-              redirect = defined?(BingsuScoop) && BingsuScoop.respond_to?(:redirect) && BingsuScoop.redirect
-              BingsuCard.later(RTP.getSaveFileName("Game.rxdata")) if r && !redirect
-              r
+          if prepended?(Object, :pbSave)
+            Object.send(:prepend, BingsuCardOld)
+          else
+            Object.class_eval do
+              alias_method :bingsu_card_pbsave, :pbSave
+              def pbSave(*a)
+                r = bingsu_card_pbsave(*a)
+                redirect = defined?(BingsuScoop) && BingsuScoop.respond_to?(:redirect) && BingsuScoop.redirect
+                BingsuCard.later(RTP.getSaveFileName("Game.rxdata")) if r && !redirect
+                r
+              end
             end
           end
         end
@@ -1195,6 +1522,10 @@ final class BrassBowlEngine: ObservableObject {
 
       # Essentials Game.save 인자 → 세이브 파일 경로. 여러 칸 저장 플러그인은 칸 이름(없으면 지금 칸)을 받는다
       def self.ess_path(arg)
+        return nil if defined?(BingsuScoop) && BingsuScoop.respond_to?(:indexing) && BingsuScoop.indexing   # 빠른 저장: 카드는 빠른 저장이 남긴다
+        if SaveData.respond_to?(:filename_from_index) && defined?(SaveData::DIRECTORY) && (arg.nil? || arg.is_a?(Integer))
+          return SaveData::DIRECTORY + SaveData.filename_from_index(arg || 0)
+        end
         if SaveData.respond_to?(:get_full_path) && (defined?(SaveData::MANUAL_SLOTS) || defined?(SaveData::AUTO_SLOTS))
           slot = arg.nil? ? on(trainer, :save_slot) : arg
           return slot ? SaveData.get_full_path(slot) : nil
@@ -1350,6 +1681,42 @@ final class BrassBowlEngine: ObservableObject {
         log("#{File.basename(path)} map=#{kv['map']} chars=#{n}")
       rescue Exception => e
         log("note #{e.class}: #{e.message}")
+      end
+    end
+
+    # 저장 함수에 끼어들 모듈들 (이미 prepend 를 쓰는 게임에서만, 위 install)
+    module BingsuCardWrite
+      def write_save_data(file, *a)
+        r = super
+        BingsuCard.later(file.path) if file.respond_to?(:path)
+        r
+      end
+    end
+
+    module BingsuCardAce
+      def save_game_without_rescue(index)
+        r = super
+        BingsuCard.later(make_filename(index)) if r
+        r
+      end
+    end
+
+    module BingsuCardGame
+      def save(*a, &b)
+        r = super
+        f = BingsuCard.ess_path(a.first)
+        BingsuCard.later(f) if r && f
+        r
+      end
+      send(:ruby2_keywords, :save) if respond_to?(:ruby2_keywords, true)
+    end
+
+    module BingsuCardOld
+      def pbSave(*a)
+        r = super
+        redirect = defined?(BingsuScoop) && BingsuScoop.respond_to?(:redirect) && BingsuScoop.redirect
+        BingsuCard.later(RTP.getSaveFileName("Game.rxdata")) if r && !redirect
+        r
       end
     end
 
@@ -1868,21 +2235,58 @@ final class BrassBowlEngine: ObservableObject {
       @shake = ENV["BINGSU_SFX_SHAKE"] == "1"
       @ready = !@shake   # 화면 흔들림 훅을 걸었거나 포기했는가
       @tries = 0
+      @count = 0
+      @inside = false
       class << self
         attr_reader :ready
+        # 게임이 그 함수에 prepend 로 끼어들었는가 (BingsuScoop.prepended? 와 같다. 이 파일만 실릴 때도 있어 따로 둔다)
+        def prepended?(klass, meth)
+          return false unless klass.respond_to?(:prepend, true)
+          a = klass.ancestors
+          oi = a.index(klass.instance_method(meth).owner)
+          ki = a.index(klass)
+          oi && ki && oi < ki
+        rescue Exception
+          false
+        end
+        # klass 의 meth 를 감싼다. 받은 블록을 먼저 부르고 원래 함수로 넘긴다.
+        # 원래 함수의 이름은 감쌀 때마다 새로 짓는다: 한 이름을 다시 쓰면 게임이 간직한 예전 함수가 새 함수를 부르고
+        # 새 함수가 다시 예전 함수를 불러 끝나지 않는다 (Otherside, 2026-12-29 SystemStackError).
+        # prepend 된 함수에 alias 를 걸어도 같은 일이 나므로, 그때는 klass 자신의 함수를 찾아 그 자리에서 감싼다
+        def wrap(klass, meth, &note)
+          if prepended?(klass, meth)
+            own = klass.instance_method(meth)
+            own = own.super_method while own && own.owner != klass
+            return unless own
+            klass.send(:define_method, meth) do |*a|
+              BingsuSfx.once(a, note) { own.bind(self).call(*a) }
+            end
+          else
+            @count += 1
+            orig = "bingsu_sfx_#{meth}_#{@count}".to_sym
+            klass.send(:alias_method, orig, meth)
+            klass.send(:define_method, meth) { |*a| BingsuSfx.once(a, note) { send(orig, *a) } }
+          end
+          klass.send(:ruby2_keywords, meth) if klass.respond_to?(:ruby2_keywords, true)
+        end
+        # 겹겹이 감싸였으면 맨 바깥에서 한 번만 알린다
+        def once(args, note)
+          return yield if @inside
+          @inside = true
+          begin
+            note.call(args)
+            yield
+          ensure
+            @inside = false
+          end
+        end
         # 화면 흔들림: Game_Screen 은 게임 스크립트에 있어 이 파일보다 늦게 생긴다. 첫 화면 갱신부터 찾아 한 번 건다
         def install
           @tries += 1
           @ready = true if @tries > 600
           return unless defined?(Game_Screen) && Game_Screen.method_defined?(:start_shake)
           @ready = true
-          Game_Screen.class_eval do
-            alias_method :bingsu_sfx_start_shake, :start_shake
-            def start_shake(*a)
-              BingsuSfx.shake(a[0], a[2])
-              bingsu_sfx_start_shake(*a)
-            end
-          end
+          wrap(Game_Screen, :start_shake) { |a| BingsuSfx.shake(a[0], a[2]) }
         rescue StandardError
           @ready = true
         end
@@ -1932,13 +2336,7 @@ final class BrassBowlEngine: ObservableObject {
       def bingsu_sfx_wrap(m)
         return if @bingsu_sfx_wrapping || !respond_to?(m)
         @bingsu_sfx_wrapping = true
-        sc = class << self; self; end
-        orig = m == :se_play ? :bingsu_sfx_se_play : :bingsu_sfx_me_play
-        sc.send(:alias_method, orig, m)
-        sc.send(:define_method, m) do |name, *rest|
-          BingsuSfx.hit(name)
-          send(orig, name, *rest)
-        end
+        BingsuSfx.wrap(class << self; self; end, m) { |a| BingsuSfx.hit(a[0]) }
       ensure
         @bingsu_sfx_wrapping = false
       end
@@ -1974,6 +2372,20 @@ final class BrassBowlEngine: ObservableObject {
       @logged = 0
       class << self
         attr_reader :ready
+        # 엔진의 호환 스크립트가 조명 플러그인(HN_Light)의 Sprite_Dark 를 그림 없는 껍데기로 바꾸는데, 게임의 dispose 는
+        # bitmap.dispose 를 불러 맵 화면을 떠날 때(빠른 불러오기·전투·메뉴) NoMethodError 로 끝났다 (HelloHellO, 2026-12-29).
+        # 그림이 없으면 투명한 1칸 그림을 넣어 둔다
+        def fill_dark
+          return unless defined?(HN_Light) && defined?(Sprite_Dark)
+          Sprite_Dark.class_eval do
+            alias_method :bingsu_dark_init, :initialize
+            def initialize(*a)
+              bingsu_dark_init(*a)
+              self.bitmap = Bitmap.new(1, 1) if self.bitmap.nil?
+            end
+          end
+        rescue StandardError
+        end
         def prepended?(klass, meth)
           return false unless klass.respond_to?(:prepend, true)
           owner = klass.instance_method(meth).owner
@@ -1989,6 +2401,7 @@ final class BrassBowlEngine: ObservableObject {
           @ready = true if @tries > 600
           return unless defined?(Sprite_Character) && Sprite_Character.method_defined?(:update)
           @ready = true
+          fill_dark
           # 이미 prepend 된 게임만 prepend, 아니면 alias (BingsuScoop.prepended? 주석 참고)
           if prepended?(Sprite_Character, :update)
             unless Sprite_Character.ancestors.include?(BingsuGuardSprite)

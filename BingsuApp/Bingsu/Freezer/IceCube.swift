@@ -163,16 +163,17 @@ enum IceCubes {
 
     /// 여러 개면 zip 하나로. 안의 경로는 PC 폴더에 그대로 풀면 되는 모양 (`userData/` 는 뗀다).
     /// 이름에 한글 등 ASCII 밖 글자가 있으면 하나여도 zip 으로: 파일 시스템이 이름을 풀어쓴 모양(NFD)으로 바꿔
-    /// Windows 게임이 못 찾을 수 있는데, zip 안 이름은 모아쓴 모양(NFC)·UTF-8 표시로 그대로 간다
+    /// Windows 게임이 못 찾을 수 있는데, zip 안 이름은 모아쓴 모양(NFC)·UTF-8 표시로 그대로 간다.
+    /// 이름은 화면용 `displayName`("상태 저장 1", 확장자 없음)이 아니라 실제 파일 이름을 쓴다
     static func exportAll(_ cubes: [IceCube], dish: Dish) -> URL? {
-        if cubes.count == 1, let c = cubes.first, c.isSnapshot || c.displayName.allSatisfy(\.isASCII) { return exportFile(c, dish: dish) }
+        if cubes.count == 1, let c = cubes.first, c.isSnapshot || c.fileName.allSatisfy(\.isASCII) { return exportFile(c, dish: dish) }
         guard !cubes.isEmpty else { return nil }
-        let base = cubes.count == 1 ? (cubes[0].displayName as NSString).deletingPathExtension : "\(dish.title)-세이브"
+        let base = cubes.count == 1 ? (cubes[0].fileName as NSString).deletingPathExtension : "\(dish.title)-세이브"
         let zip = freshExportDir().appendingPathComponent(safeExportName(URL(fileURLWithPath: base).lastPathComponent + ".zip"))
         do {
             let archive = try Archive(url: zip, accessMode: .create)
             for c in cubes where !c.isSnapshot {
-                try archive.addEntry(with: c.displayName.precomposedStringWithCanonicalMapping, fileURL: c.url, compressionMethod: .deflate)
+                try archive.addEntry(with: c.fileName.precomposedStringWithCanonicalMapping, fileURL: c.url, compressionMethod: .deflate)
             }
             return zip
         } catch {
